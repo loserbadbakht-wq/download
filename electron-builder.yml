@@ -13,6 +13,7 @@ linux:
     - AppImage
   category: Game
   synopsis: Modern HoYoverse game downloader
+  syncDesktopName: true
   desktop:
     entry:
       Name: HoyoPlay Downloader
