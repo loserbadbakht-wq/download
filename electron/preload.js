@@ -14,6 +14,17 @@ contextBridge.exposeInMainWorld('hoyo', {
   getConfig: () => ipcRenderer.invoke('hoyo:config:get'),
   setInstallDir: (gameId, dir) =>
     ipcRenderer.invoke('hoyo:config:set-install', { gameId, dir }),
+  loadManifest: (url) => ipcRenderer.invoke('hoyo:manifest', url),
+
+  // Night mode
+  getNightMode: () => ipcRenderer.invoke('hoyo:night-mode:get'),
+  setNightMode: (enabled) =>
+    ipcRenderer.invoke('hoyo:night-mode:set', enabled),
+  onNightModeState: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hoyo:night-mode:state', handler)
+    return () => ipcRenderer.removeListener('hoyo:night-mode:state', handler)
+  },
 
   onDownloadProgress: (cb) => {
     const handler = (_e, data) => cb(data)
