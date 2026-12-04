@@ -4,8 +4,6 @@ on:
   push:
     branches: [main, master]
     tags: ['v*']
-  pull_request:
-    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -17,13 +15,16 @@ concurrency:
 
 jobs:
   build-linux:
-    name: Build AppImage (x64)
+    name: Build AppImage
     runs-on: ubuntu-22.04
     timeout-minutes: 30
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -31,68 +32,63 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
-      # electron-builder needs these to build the AppImage on a clean runner
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libarchive-tools \
-            rpm \
-            fakeroot \
-            dpkg \
-            libfuse2
+            libarchive-tools rpm fakeroot dpkg libfuse2
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Setup Git LFS
+        run: git lfs install
 
       - name: Build renderer (Vite)
         run: npm run build
 
       - name: Package AppImage
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # electron-builder runs in CI mode: no code signing, no prompts
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --linux AppImage --publish never
 
-      - name: List release artifacts
-        run: ls -lh release/
+      - name: Check AppImage size
+        run: |
+          ls -lh release/*.AppImage
+          SIZE=$(stat -c%s release/*.AppImage)
+          SIZE_MB=$((SIZE / 1024 / 1024))
+          echo "AppImage size: ${SIZE_MB} MB"
+          if [ "$SIZE" -gt 104857600 ]; then
+            echo "::error::AppImage is ${SIZE_MB} MB — over GitHub's 100 MB per-file limit. See notes below."
+            exit 1
+          fi
+          if [ "$SIZE" -gt 99614720 ]; then
+            echo "::warning::AppImage is ${SIZE_MB} MB — within 5 MB of GitHub's hard limit."
+          fi
 
-      - name: Upload AppImage artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: hoyoplay-downloader-appimage-${{ github.sha }}
-          path: |
-            release/*.AppImage
-            release/*.blockmap
-            release/latest-linux.yml
-          if-no-files-found: error
-          retention-days: 14
+      - name: Commit AppImage to repo
+        run: |
+          set -e
 
-  release:
-    name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build-linux
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+          APPIMAGE=$(ls release/*.AppImage | head -n1)
+          FILENAME=$(basename "$APPIMAGE")
 
-      - name: Download built artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: hoyoplay-downloader-appimage-${{ github.sha }}
-          path: release
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            release/*.AppImage
-            release/*.blockmap
-            release/latest-linux.yml
-          generate_release_notes: true
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Always land on main, whether we were triggered by a branch push or a tag
+          git fetch origin main
+          git checkout -B main origin/main
+
+          mkdir -p releases
+          cp "$APPIMAGE" releases/
+
+          git add releases/
+
+          if git diff --cached --quiet; then
+            echo "AppImage unchanged (identical bytes) — nothing to commit"
+            exit 0
+          fi
+
+          git commit -m "chore(release): update ${FILENAME} [skip ci]"
+          git push origin main
