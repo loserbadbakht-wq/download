@@ -1,0 +1,24 @@
+appId: com.hoyoplay.downloader
+productName: HoyoPlay Downloader
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+asar: true
+linux:
+  target:
+    - AppImage
+  category: Game
+  synopsis: Modern HoYoverse game downloader
+  desktop:
+    entry:
+      Name: HoyoPlay Downloader
+      Comment: Chunked HoYoverse game installer with liquid progress
+      Categories: Game;Utility;
+      Terminal: false
+appImage:
+  artifactName: HoyoPlayDownloader-${version}-${arch}.AppImage
+  license: LICENSE
