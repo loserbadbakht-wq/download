@@ -52,20 +52,6 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --linux AppImage --publish never
 
-      - name: Check AppImage size
-        run: |
-          ls -lh release/*.AppImage
-          SIZE=$(stat -c%s release/*.AppImage)
-          SIZE_MB=$((SIZE / 1024 / 1024))
-          echo "AppImage size: ${SIZE_MB} MB"
-          if [ "$SIZE" -gt 104857600 ]; then
-            echo "::error::AppImage is ${SIZE_MB} MB — over GitHub's 100 MB per-file limit. See notes below."
-            exit 1
-          fi
-          if [ "$SIZE" -gt 99614720 ]; then
-            echo "::warning::AppImage is ${SIZE_MB} MB — within 5 MB of GitHub's hard limit."
-          fi
-
       - name: Commit AppImage to repo with LFS
         run: |
           set -e
