@@ -208,4 +208,173 @@ button.danger { color: #ff9aa9; border-color: rgba(255, 90, 120, 0.3); }
   .detail-copy { padding: 0 24px 24px; }
   .detail-art { min-height: 180px; }
   .detail-grid { grid-template-columns: 1fr; }
-                                                   }
+}
+
+/* ── Night mode additions ─────────────────────────────────────── */
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+/* Night mode toggle */
+.night-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 14px 8px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 180ms ease;
+}
+.night-toggle:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+.night-toggle.on {
+  color: #cfeaff;
+  border-color: rgba(76, 201, 255, 0.55);
+  background: linear-gradient(
+    135deg,
+    rgba(30, 100, 200, 0.35),
+    rgba(76, 201, 255, 0.22)
+  );
+  box-shadow: 0 0 24px rgba(76, 201, 255, 0.25);
+}
+.night-icon {
+  font-size: 15px;
+  line-height: 1;
+  color: #9ec8ff;
+}
+.night-toggle.on .night-icon {
+  color: #b9e7ff;
+  text-shadow: 0 0 10px rgba(120, 220, 255, 0.9);
+}
+.night-label {
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.night-check {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: #0a1627;
+  background: rgba(255, 255, 255, 0.05);
+}
+.night-toggle.on .night-check {
+  background: linear-gradient(135deg, #4cc9ff, #1e90ff);
+  border-color: transparent;
+  color: #04111f;
+  font-weight: 800;
+}
+
+/* System clock */
+.system-clock {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+}
+.clock-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.clock-label {
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.clock-value {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.clock-date {
+  font-size: 10px;
+  color: var(--muted);
+  letter-spacing: 0.05em;
+}
+.clock-status {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.clock-status.in {
+  color: #8fffc4;
+  text-shadow: 0 0 10px rgba(80, 255, 170, 0.6);
+}
+.clock-status.out {
+  color: #ffd479;
+}
+
+/* Night banner inside game detail */
+.night-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 14px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+}
+.night-banner .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+.night-banner.active {
+  color: #8fffc4;
+  border-color: rgba(80, 255, 170, 0.35);
+}
+.night-banner.queued {
+  color: #9ec8ff;
+  border-color: rgba(120, 190, 255, 0.35);
+}
+.night-banner.paused {
+  color: #ffd479;
+  border-color: rgba(255, 210, 90, 0.35);
+}
+.night-banner.idle {
+  color: var(--muted);
+}
+
+/* Queued primary button */
+button.primary.night-queued {
+  background: linear-gradient(135deg, #2a4a7c, #1e3a63);
+  color: #d9ecff;
+  border: 1px solid rgba(120, 190, 255, 0.5);
+  box-shadow: 0 0 26px rgba(76, 140, 255, 0.28);
+}
+button.primary.queued {
+  background: rgba(30, 60, 100, 0.5);
+  color: #9ec8ff;
+  border: 1px solid rgba(120, 190, 255, 0.35);
+  box-shadow: none;
+  opacity: 1;
+                                                  }
