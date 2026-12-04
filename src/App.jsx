@@ -1,14 +1,24 @@
 import { useEffect } from 'react'
 import GameList from './components/GameList'
 import GameDetail from './components/GameDetail'
+import NightModeToggle from './components/NightModeToggle'
+import SystemClock from './components/SystemClock'
 import { useAppStore } from './store/useAppStore'
 
 export default function App () {
-  const { games, loading, selectedGame, selectGame, loadGames } = useAppStore()
+  const {
+    games,
+    loading,
+    selectedGame,
+    selectGame,
+    loadGames,
+    initNightMode
+  } = useAppStore()
 
   useEffect(() => {
     loadGames()
-  }, [loadGames])
+    initNightMode()
+  }, [loadGames, initNightMode])
 
   return (
     <div className="app">
@@ -17,7 +27,10 @@ export default function App () {
           <span className="brand-mark">◈</span>
           <span>HoyoPlay Downloader</span>
         </div>
-        <div className="topbar-meta">chunked · verified · infinite retry</div>
+        <div className="topbar-right">
+          <NightModeToggle />
+          <SystemClock />
+        </div>
       </header>
 
       <main className="content">
@@ -29,4 +42,4 @@ export default function App () {
       </main>
     </div>
   )
-    }
+}
