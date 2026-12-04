@@ -6,6 +6,17 @@ export const useAppStore = create((set, get) => ({
   selectedGame: null,
   versionInfo: {},
   config: { installs: {} },
+  nightMode: {
+    enabled: false,
+    inWindow: false,
+    startHour: 2,
+    endHour: 7,
+    queuedGame: null,
+    activeGame: null,
+    msUntilStart: 0,
+    msUntilEnd: null,
+    localTime: ''
+  },
 
   loadGames: async () => {
     set({ loading: true })
@@ -16,7 +27,6 @@ export const useAppStore = create((set, get) => ({
       ])
       set({ games, config })
 
-      // Check versions on launch for every installed game.
       const entries = Object.entries(config.installs ?? {})
       const versionInfo = {}
       await Promise.all(
@@ -58,5 +68,22 @@ export const useAppStore = create((set, get) => ({
       versionInfo: { ...state.versionInfo, [gameId]: info }
     }))
     return info
+  },
+
+  // ── Night mode ────────────────────────────────────────────────────
+  initNightMode: async () => {
+    const state = await window.hoyo.getNightMode()
+    set({ nightMode: state })
+    window.hoyo.onNightModeState((data) => set({ nightMode: data }))
+  },
+
+  setNightMode: async (enabled) => {
+    const state = await window.hoyo.setNightMode(enabled)
+    set({ nightMode: state })
+  },
+
+  toggleNightMode: async () => {
+    const current = get().nightMode?.enabled
+    await get().setNightMode(!current)
   }
 }))
