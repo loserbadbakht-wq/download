@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import DriveSelector from './DriveSelector'
 import DownloadPanel from './DownloadPanel'
@@ -9,8 +9,19 @@ function fmtBytes (n) {
   return gb >= 1 ? `${gb.toFixed(2)} GB` : `${(n / 1024 ** 2).toFixed(0)} MB`
 }
 
+function pad (n) {
+  return String(n).padStart(2, '0')
+}
+
 export default function GameDetail ({ game, onBack }) {
-  const { config, versionInfo, setInstallDir, refreshVersion } = useAppStore()
+  const {
+    config,
+    versionInfo,
+    setInstallDir,
+    refreshVersion,
+    nightMode
+  } = useAppStore()
+
   const installDir =
     config.installs?.[game.id] ?? `${window.hoyo?.home ?? '~'}/Games/${game.short}`
 
@@ -23,10 +34,16 @@ export default function GameDetail ({ game, onBack }) {
   const cleanupRef = useRef(null)
 
   const info = versionInfo[game.id]
-
   const installed = Boolean(info?.installed)
   const latest = info?.latestVersion ?? packages?.version
   const updateAvailable = Boolean(info?.updateAvailable)
+
+  const isQueued = nightMode?.queuedGame === game.id
+  const isActive = nightMode?.activeGame === game.id
+  const nightOnOutside = Boolean(nightMode?.enabled) && !nightMode?.inWindow
+  const nightOnInside = Boolean(nightMode?.enabled) && Boolean(nightMode?.inWindow)
+  const queuedSomewhereElse =
+    Boolean(nightMode?.queuedGame) && nightMode?.queuedGame !== game.id
 
   useEffect(() => {
     let alive = true
@@ -58,7 +75,7 @@ export default function GameDetail ({ game, onBack }) {
     }
   }, [game.id])
 
-  const defaultDir = useMemo(() => installDir, [installDir])
+  const defaultDir = installDir
 
   const startDownload = async ({ repairPaths = null } = {}) => {
     if (!packages) return
@@ -68,7 +85,7 @@ export default function GameDetail ({ game, onBack }) {
     setLogs([])
 
     try {
-      await window.hoyo.startDownload({
+      const res = await window.hoyo.startDownload({
         gameId: game.id,
         version: packages.version,
         manifestUrl: packages.manifestUrl,
@@ -76,6 +93,15 @@ export default function GameDetail ({ game, onBack }) {
         targetDir: defaultDir,
         repairPaths
       })
+
+      if (res?.queued) {
+        setLogs((l) => [
+          ...l,
+          `Queued — will start at ${pad(nightMode.startHour)}:00`
+        ])
+        return
+      }
+
       await setInstallDir(game.id, defaultDir)
       await refreshVersion(game.id, defaultDir)
     } catch (e) {
@@ -87,16 +113,10 @@ export default function GameDetail ({ game, onBack }) {
   }
 
   const runVerify = async () => {
+    if (!packages) return
     setBusy(true)
     setDownloadState({ state: 'verifying' })
     try {
-      const manifest = await window.hoyo.getManifestForGame?.(
-        game.id,
-        packages.version
-      )
-      // If no dedicated endpoint, the manifest is downloaded by main process
-      // during startDownload; for verification we can ask main to resolve it.
-      // Here we reuse the manifest URL via a dedicated IPC (see note below).
       const manifestObj = await window.hoyo.loadManifest(packages.manifestUrl)
       const result = await window.hoyo.verify({
         manifest: manifestObj,
@@ -111,6 +131,7 @@ export default function GameDetail ({ game, onBack }) {
       })
     } catch (e) {
       setLogs((l) => [...l, e.message])
+      setDownloadState({ state: 'idle' })
     } finally {
       setBusy(false)
     }
@@ -121,16 +142,76 @@ export default function GameDetail ({ game, onBack }) {
     await startDownload({ repairPaths: verifyResult.brokenPaths })
   }
 
+  const renderPrimary = () => {
+    if (isQueued) {
+      return (
+        <button className="primary queued" disabled>
+          Queued · starts at {pad(nightMode.startHour)}:00
+        </button>
+      )
+    }
+
+    if (!installed && nightOnOutside) {
+      return (
+        <button
+          className="primary night-queued"
+          disabled={busy || !packages || queuedSomewhereElse || isActive}
+          onClick={() => startDownload()}
+        >
+          ☾ Queue for {pad(nightMode.startHour)}:00
+        </button>
+      )
+    }
+
+    if (!installed) {
+      return (
+        <button
+          className="primary"
+          disabled={busy || !packages}
+          onClick={() => startDownload()}
+        >
+          {nightOnInside
+            ? `Download now (until ${pad(nightMode.endHour)}:00)`
+            : 'Download'}
+        </button>
+      )
+    }
+
+    if (updateAvailable) {
+      if (nightOnOutside) {
+        return (
+          <button
+            className="primary night-queued"
+            disabled={busy || queuedSomewhereElse || isActive}
+            onClick={() => startDownload()}
+          >
+            ☾ Queue update for {pad(nightMode.startHour)}:00
+          </button>
+        )
+      }
+      return (
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={() => startDownload()}
+        >
+          {nightOnInside
+            ? `Update to v${latest} (until ${pad(nightMode.endHour)}:00)`
+            : `Update to v${latest}`}
+        </button>
+      )
+    }
+
+    return null
+  }
+
   return (
     <div className="detail">
       <button className="back" onClick={onBack}>
         ← Library
       </button>
 
-      <section
-        className="detail-hero"
-        style={{ '--accent': game.accent }}
-      >
+      <section className="detail-hero" style={{ '--accent': game.accent }}>
         <div
           className="detail-art"
           style={
@@ -150,25 +231,16 @@ export default function GameDetail ({ game, onBack }) {
               : `Latest version v${latest ?? '—'}`}
           </p>
 
+          {nightMode?.enabled && (
+            <NightBanner
+              nightMode={nightMode}
+              isQueued={isQueued}
+              isActive={isActive}
+            />
+          )}
+
           <div className="detail-actions">
-            {!installed && (
-              <button
-                className="primary"
-                disabled={busy || !packages}
-                onClick={() => startDownload()}
-              >
-                Download
-              </button>
-            )}
-            {installed && updateAvailable && (
-              <button
-                className="primary"
-                disabled={busy}
-                onClick={() => startDownload()}
-              >
-                Update to v{latest}
-              </button>
-            )}
+            {renderPrimary()}
             {installed && (
               <>
                 <button className="ghost" disabled={busy} onClick={runVerify}>
@@ -237,4 +309,37 @@ export default function GameDetail ({ game, onBack }) {
       </div>
     </div>
   )
-                                                                       }
+}
+
+function NightBanner ({ nightMode, isQueued, isActive }) {
+  if (nightMode.inWindow) {
+    return (
+      <div className="night-banner active">
+        <span className="dot" />
+        Night window active — downloads will stop at {pad(nightMode.endHour)}:00
+      </div>
+    )
+  }
+  if (isQueued) {
+    return (
+      <div className="night-banner queued">
+        <span className="dot" />
+        Queued — auto-starts at {pad(nightMode.startHour)}:00
+      </div>
+    )
+  }
+  if (isActive) {
+    return (
+      <div className="night-banner paused">
+        <span className="dot" />
+        Paused until {pad(nightMode.startHour)}:00
+      </div>
+    )
+  }
+  return (
+    <div className="night-banner idle">
+      <span className="dot" />
+      Night mode on — download presses queue to {pad(nightMode.startHour)}:00
+    </div>
+  )
+}
