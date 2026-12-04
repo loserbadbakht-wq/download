@@ -1,0 +1,62 @@
+import { create } from 'zustand'
+
+export const useAppStore = create((set, get) => ({
+  games: [],
+  loading: false,
+  selectedGame: null,
+  versionInfo: {},
+  config: { installs: {} },
+
+  loadGames: async () => {
+    set({ loading: true })
+    try {
+      const [games, config] = await Promise.all([
+        window.hoyo.getGames(),
+        window.hoyo.getConfig()
+      ])
+      set({ games, config })
+
+      // Check versions on launch for every installed game.
+      const entries = Object.entries(config.installs ?? {})
+      const versionInfo = {}
+      await Promise.all(
+        entries.map(async ([gameId, dir]) => {
+          try {
+            versionInfo[gameId] = await window.hoyo.checkVersion(gameId, dir)
+          } catch (e) {
+            versionInfo[gameId] = { error: e.message }
+          }
+        })
+      )
+      set({ versionInfo })
+    } finally {
+      set({ loading: false })
+    }
+  },
+
+  selectGame: (game) => set({ selectedGame: game }),
+
+  setInstallDir: async (gameId, dir) => {
+    await window.hoyo.setInstallDir(gameId, dir)
+    set((state) => ({
+      config: {
+        ...state.config,
+        installs: { ...state.config.installs, [gameId]: dir }
+      }
+    }))
+    try {
+      const info = await window.hoyo.checkVersion(gameId, dir)
+      set((state) => ({
+        versionInfo: { ...state.versionInfo, [gameId]: info }
+      }))
+    } catch {}
+  },
+
+  refreshVersion: async (gameId, dir) => {
+    const info = await window.hoyo.checkVersion(gameId, dir)
+    set((state) => ({
+      versionInfo: { ...state.versionInfo, [gameId]: info }
+    }))
+    return info
+  }
+}))
