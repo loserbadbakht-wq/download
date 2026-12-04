@@ -66,27 +66,29 @@ jobs:
             echo "::warning::AppImage is ${SIZE_MB} MB — within 5 MB of GitHub's hard limit."
           fi
 
-      - name: Commit AppImage to repo
+      - name: Commit AppImage to repo with LFS
         run: |
           set -e
 
           APPIMAGE=$(ls release/*.AppImage | head -n1)
           FILENAME=$(basename "$APPIMAGE")
 
-          git config user.name  "github-actions[bot]"
+          git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Always land on main, whether we were triggered by a branch push or a tag
           git fetch origin main
           git checkout -B main origin/main
+
+          git lfs install
+          git lfs track "*.AppImage"
 
           mkdir -p releases
           cp "$APPIMAGE" releases/
 
-          git add releases/
+          git add .gitattributes releases/
 
           if git diff --cached --quiet; then
-            echo "AppImage unchanged (identical bytes) — nothing to commit"
+            echo "AppImage unchanged — nothing to commit"
             exit 0
           fi
 
