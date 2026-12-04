@@ -1,0 +1,28 @@
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('hoyo', {
+  getGames: () => ipcRenderer.invoke('hoyo:games'),
+  getPackages: (gameId) => ipcRenderer.invoke('hoyo:packages', gameId),
+  checkVersion: (gameId, installDir) =>
+    ipcRenderer.invoke('hoyo:check-version', { gameId, installDir }),
+  verify: (payload) => ipcRenderer.invoke('hoyo:verify', payload),
+  startDownload: (payload) => ipcRenderer.invoke('hoyo:download:start', payload),
+  cancelDownload: () => ipcRenderer.invoke('hoyo:download:cancel'),
+  pickFolder: () => ipcRenderer.invoke('hoyo:pick-folder'),
+  getDrives: () => ipcRenderer.invoke('hoyo:drives'),
+  openPath: (p) => ipcRenderer.invoke('hoyo:open-path', p),
+  getConfig: () => ipcRenderer.invoke('hoyo:config:get'),
+  setInstallDir: (gameId, dir) =>
+    ipcRenderer.invoke('hoyo:config:set-install', { gameId, dir }),
+
+  onDownloadProgress: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hoyo:download:progress', handler)
+    return () => ipcRenderer.removeListener('hoyo:download:progress', handler)
+  },
+  onDownloadState: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hoyo:download:state', handler)
+    return () => ipcRenderer.removeListener('hoyo:download:state', handler)
+  }
+})
