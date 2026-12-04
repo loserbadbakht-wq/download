@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Modern HoYoverse game downloader with chunked installs and liquid progress",
   "main": "electron/main.js",
+  "desktopName": "hoyoplay-downloader.desktop",
   "author": "You",
   "license": "MIT",
   "scripts": {
