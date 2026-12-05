@@ -8,18 +8,16 @@ files:
   - electron/**/*
   - package.json
 asar: true
-linux:
+win:
   target:
-    - AppImage
-  category: Game
-  synopsis: Modern HoYoverse game downloader
-  syncDesktopName: true
-  desktop:
-    entry:
-      Name: HoyoPlay Downloader
-      Comment: Chunked HoYoverse game installer with liquid progress
-      Categories: Game;Utility;
-      Terminal: false
-appImage:
-  artifactName: HoyoPlayDownloader-${version}-${arch}.AppImage
-  license: LICENSE
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: HoyoPlayDownloader-Setup-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: HoyoPlay Downloader
