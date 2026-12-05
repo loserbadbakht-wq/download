@@ -1,96 +1,23 @@
-name: Build
-
-on:
-  push:
-    branches: [main, master]
-    tags: ['v*']
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
-
-jobs:
-  build-windows:
-    name: Build Windows EXE
-    runs-on: windows-latest
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout (skip LFS objects — build doesn't need the old EXE)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          lfs: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Enable Git LFS
-        run: |
-          git lfs install
-          git lfs version
-          git lfs track --show 2>$null; if ($LASTEXITCODE -ne 0) { echo "No tracked patterns yet — will be created by .gitattributes" }
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build renderer
-        run: npm run build
-
-      - name: Package EXE
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npx electron-builder --win --publish never
-
-      - name: Report EXE size
-        shell: bash
-        run: |
-          EXE=$(ls release/*.exe | head -n1)
-          SIZE=$(stat -c%s "$EXE")
-          SIZE_MB=$((SIZE / 1024 / 1024))
-          echo "Built $(basename "$EXE") — ${SIZE_MB} MB"
-          echo "Storage cost after push: ~${SIZE_MB} MB (LFS free tier: 1024 MB storage, 1024 MB/mo bandwidth)"
-
-      - name: Commit EXE to repo via LFS
-        shell: bash
-        run: |
-          set -e
-
-          EXE=$(ls release/*.exe | head -n1)
-          FILENAME=$(basename "$EXE")
-
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          # Configure LFS for this clone (checkout used lfs:false so filters weren't set up yet)
-          git lfs install --local
-          git lfs track "releases/*.exe" 2>/dev/null || true
-
-          # Land on main regardless of what triggered us
-          git fetch origin main
-          git checkout -B main origin/main
-
-          mkdir -p releases
-          cp "$EXE" releases/
-
-          # The clean filter converts the copied .exe into an LFS pointer
-          # and stores the actual bytes in .git/lfs/objects/
-          git add releases/ .gitattributes 2>/dev/null || git add releases/
-
-          # Detect no-op (identical bytes → same LFS SHA → no diff)
-          if git diff --cached --quiet; then
-            echo "EXE unchanged (same LFS object) — nothing to commit"
-            exit 0
-          fi
-
-          git commit -m "chore(release): update ${FILENAME} [skip ci]"
-
-          # Push branch AND its LFS objects in one shot
-          git push origin main
+appId: com.hoyoplay.downloader
+productName: HoyoPlay Downloader
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: HoyoPlayDownloader-Setup-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: HoyoPlay Downloader
