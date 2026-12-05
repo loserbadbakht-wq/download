@@ -2,9 +2,7 @@ const { ipcMain, dialog, shell } = require('electron')
 const path = require('path')
 const fs = require('fs-extra')
 const { getGameList, getGamePackages } = require('./services/hoyoplay')
-const { loadManifest } = require('./services/manifest')
 const { ChunkDownloader } = require('./services/downloader')
-const { verifyManifest } = require('./services/integrity')
 const { checkGameVersion } = require('./services/version')
 const { listDrives } = require('./services/drives')
 const {
@@ -68,16 +66,16 @@ function registerIpc (getWin) {
     send('hoyo:night-mode:state', nightState())
   }
 
-  // Persist active || pending job; strip repairPaths (rebuilt by verify on resume).
+  // Persist the active / pending job. gamePkgs + audioPkgs are plain
+  // JSON-serializable arrays, so the state file round-trips cleanly.
   async function saveJobState () {
     const job = activeGame || pendingGame
     if (!job) {
       await clearState()
       return
     }
-    const { repairPaths, ...rest } = job
     await writeState({
-      job: { ...rest, resume: true },
+      job,
       status: activeGame ? 'active' : 'pending',
       savedAt: new Date().toISOString()
     })
@@ -85,6 +83,10 @@ function registerIpc (getWin) {
 
   async function doStart (payload) {
     if (activeDownloader) throw new Error('A download is already running')
+
+    if (!Array.isArray(payload.gamePkgs) || !payload.gamePkgs.length) {
+      throw new Error('Payload missing gamePkgs — fetch packages first')
+    }
 
     activeGame = payload
     await saveJobState()
@@ -101,50 +103,17 @@ function registerIpc (getWin) {
 
     let succeeded = false
     try {
-      const manifest = await loadManifest(payload.manifestUrl)
-      const baseUrl = payload.chunkBaseUrl || manifest.chunkBaseUrl
-
-      let repairPaths = payload.repairPaths || null
-
-      if (payload.resume && !repairPaths) {
-        send('hoyo:download:state', {
-          gameId: payload.gameId,
-          state: 'verifying',
-          message: 'Resuming — checking existing files'
-        })
-
-        const v = await verifyManifest(manifest, payload.targetDir, (p) => {
-          send('hoyo:download:progress', {
-            ...p,
-            gameId: payload.gameId,
-            phase: 'verify'
-          })
-        })
-
-        if (v.ok) {
-          send('hoyo:download:state', {
-            gameId: payload.gameId,
-            state: 'done',
-            message: 'All files already present'
-          })
-          succeeded = true
-          return { ok: true, alreadyComplete: true }
-        }
-
-        repairPaths = v.brokenPaths
-      }
-
       await d.start({
-        manifest,
+        gamePkgs: payload.gamePkgs,
+        audioPkgs: payload.audioPkgs || [],
         targetDir: payload.targetDir,
-        baseUrl,
-        concurrency: 4,
-        repairPaths
+        selectedVoice: payload.voice || 'English'
       })
 
       await fs.outputJson(path.join(payload.targetDir, '.hoyo-install.json'), {
         gameId: payload.gameId,
         version: payload.version,
+        voice: payload.voice || 'English',
         installedAt: new Date().toISOString()
       })
 
@@ -164,11 +133,7 @@ function registerIpc (getWin) {
     } finally {
       if (activeDownloader === d) activeDownloader = null
       if (activeGame === payload) activeGame = null
-
-      // Success → clear/refresh state. Failure/cancel → leave state so we resume.
-      if (succeeded) {
-        await saveJobState()
-      }
+      if (succeeded) await saveJobState()
       broadcastNightModeState()
     }
   }
@@ -219,10 +184,8 @@ function registerIpc (getWin) {
     }
     if (!saved?.job) return
 
-    const job = { ...saved.job, resume: true, repairPaths: null }
+    const job = { ...saved.job, resume: true }
 
-    // Night mode on + outside window → defer to next window (which will
-    // also survive another restart because we persist immediately).
     if (nightModeEnabled && !isInWindow()) {
       pendingGame = job
       await saveJobState()
@@ -230,7 +193,6 @@ function registerIpc (getWin) {
       return
     }
 
-    // Auto-resume now.
     try {
       await doStart(job)
     } catch (e) {
@@ -245,23 +207,46 @@ function registerIpc (getWin) {
     }
   }
 
-  // ── Manifest fetch (used by "Check integrity", no download) ─────
-
-  ipcMain.handle('hoyo:manifest', async (_e, url) => loadManifest(url))
-
   // ── Game/package queries ────────────────────────────────────────
 
   ipcMain.handle('hoyo:games', async () => getGameList())
-  ipcMain.handle('hoyo:packages', async (_e, gameId) => getGamePackages(gameId))
+
+  ipcMain.handle('hoyo:packages', async (_e, gameId) =>
+    getGamePackages(gameId)
+  )
+
   ipcMain.handle('hoyo:check-version', async (_e, { gameId, installDir }) =>
     checkGameVersion(gameId, installDir)
   )
 
-  ipcMain.handle('hoyo:verify', async (_e, { manifest, targetDir }) => {
-    const result = await verifyManifest(manifest, targetDir, (p) =>
-      send('hoyo:download:progress', { ...p, phase: 'verify' })
-    )
-    return result
+  // Lightweight integrity check — verifies the install marker matches the
+  // currently installed version. Volume-level MD5 checks happen inside the
+  // downloader on every resume, so this is only about "is this install
+  // complete and on the right version".
+  ipcMain.handle('hoyo:verify', async (_e, { gameId, version, targetDir }) => {
+    try {
+      const meta = await fs.readJson(
+        path.join(targetDir, '.hoyo-install.json')
+      )
+      const ok = meta.gameId === gameId && meta.version === version
+      return {
+        ok,
+        reason: ok
+          ? null
+          : `Installed ${meta.version ?? '?'} (${meta.gameId ?? '?'}), expected ${version} (${gameId})`,
+        missing: ok ? [] : ['.hoyo-install.json'],
+        corrupted: [],
+        brokenPaths: ok ? [] : ['.hoyo-install.json']
+      }
+    } catch {
+      return {
+        ok: false,
+        reason: 'Install marker missing — game may be incomplete',
+        missing: ['.hoyo-install.json'],
+        corrupted: [],
+        brokenPaths: ['.hoyo-install.json']
+      }
+    }
   })
 
   // ── Download control ────────────────────────────────────────────
@@ -283,11 +268,9 @@ function registerIpc (getWin) {
     if (activeDownloader) activeDownloader.cancel()
 
     if (nightModeEnabled && job && !isInWindow()) {
-      // Outside window with night mode → pause-to-schedule
       pendingGame = { ...job, resume: true }
       await saveJobState()
     } else {
-      // Explicit pause → clear (user must click Download to resume)
       pendingGame = null
       await clearState()
     }
@@ -327,7 +310,6 @@ function registerIpc (getWin) {
     nightModeEnabled = Boolean(enabled)
     await setNightModeEnabled(nightModeEnabled)
 
-    // Turning night mode OFF with a queued job → start it now.
     if (wasEnabled && !nightModeEnabled && pendingGame && !activeDownloader) {
       const job = pendingGame
       pendingGame = null
@@ -358,17 +340,21 @@ function registerIpc (getWin) {
   })
 
   ipcMain.handle('hoyo:drives', async () => listDrives())
+
   ipcMain.handle('hoyo:open-path', async (_e, p) => {
     await shell.openPath(p)
   })
+
   ipcMain.handle('hoyo:config:get', async () => readConfig())
+
   ipcMain.handle('hoyo:config:set-install', async (_e, { gameId, dir }) => {
     await setGameInstallDir(gameId, dir)
     return { ok: true }
   })
+
   ipcMain.handle('hoyo:data-dir', () => resolveDataDir())
 
-  // ── Startup: load prefs → mount ticker → restore unfinished job ─
+  // ── Startup ─────────────────────────────────────────────────────
 
   readConfig()
     .then((cfg) => {
@@ -380,7 +366,6 @@ function registerIpc (getWin) {
       ensureTicker()
     })
 
-  // Give the renderer time to mount before replaying state events.
   setTimeout(() => {
     restoreFromDisk().catch((e) =>
       console.error('restoreFromDisk failed:', e)
