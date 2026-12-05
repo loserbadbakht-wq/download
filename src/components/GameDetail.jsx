@@ -18,7 +18,8 @@ export default function GameDetail ({ game, onBack }) {
     useAppStore()
 
   const installDir =
-    config.installs?.[game.id] ?? `${window.hoyo?.home ?? '~'}/Games/${game.short}`
+    config.installs?.[game.id] ??
+    `${window.hoyo?.home ?? '~'}/Games/${game.short}`
 
   const [packages, setPackages] = useState(null)
   const [progress, setProgress] = useState(null)
@@ -43,7 +44,8 @@ export default function GameDetail ({ game, onBack }) {
   const isQueued = nightMode?.queuedGame === game.id
   const isActive = nightMode?.activeGame === game.id
   const nightOnOutside = Boolean(nightMode?.enabled) && !nightMode?.inWindow
-  const nightOnInside = Boolean(nightMode?.enabled) && Boolean(nightMode?.inWindow)
+  const nightOnInside =
+    Boolean(nightMode?.enabled) && Boolean(nightMode?.inWindow)
   const queuedSomewhereElse =
     Boolean(nightMode?.queuedGame) && nightMode?.queuedGame !== game.id
 
@@ -88,8 +90,12 @@ export default function GameDetail ({ game, onBack }) {
 
   const defaultDir = installDir
 
-  const startDownload = async ({ repairPaths = null } = {}) => {
-    if (!packages) return
+  const startDownload = async () => {
+    if (!packages?.gamePkgs?.length) {
+      setLogs((l) => [...l, 'No package data available yet'])
+      return
+    }
+
     setBusy(true)
     setProgress(null)
     setVerifyResult(null)
@@ -99,10 +105,9 @@ export default function GameDetail ({ game, onBack }) {
       const res = await window.hoyo.startDownload({
         gameId: game.id,
         version: packages.version,
-        manifestUrl: packages.manifestUrl,
-        chunkBaseUrl: packages.chunkBaseUrl,
         targetDir: defaultDir,
-        repairPaths,
+        gamePkgs: packages.gamePkgs,
+        audioPkgs: packages.audioPkgs,
         voice: newVoice
       })
 
@@ -129,17 +134,17 @@ export default function GameDetail ({ game, onBack }) {
     setBusy(true)
     setDownloadState({ state: 'verifying' })
     try {
-      const manifestObj = await window.hoyo.loadManifest(packages.manifestUrl)
       const result = await window.hoyo.verify({
-        manifest: manifestObj,
+        gameId: game.id,
+        version: packages.version,
         targetDir: defaultDir
       })
       setVerifyResult(result)
       setDownloadState({
         state: result.ok ? 'done' : 'idle',
         message: result.ok
-          ? 'All files verified'
-          : `${result.brokenPaths.length} broken file(s) found`
+          ? 'Install verified'
+          : result.reason ?? 'Integrity check failed'
       })
     } catch (e) {
       setLogs((l) => [...l, e.message])
@@ -149,9 +154,11 @@ export default function GameDetail ({ game, onBack }) {
     }
   }
 
+  // Re-downloading re-runs the flow: volumes that already exist with a
+  // matching MD5 are skipped inside the downloader, so this only fetches
+  // whatever is actually missing or on the wrong version.
   const repair = async () => {
-    if (!verifyResult?.brokenPaths?.length) return
-    await startDownload({ repairPaths: verifyResult.brokenPaths })
+    await startDownload()
   }
 
   const handleVoiceChange = async (voice) => {
@@ -186,7 +193,7 @@ export default function GameDetail ({ game, onBack }) {
         <button
           className="primary night-queued"
           disabled={busy || !packages || queuedSomewhereElse || isActive}
-          onClick={() => startDownload()}
+          onClick={startDownload}
         >
           ☾ Queue for {pad(nightMode.startHour)}:00
         </button>
@@ -198,7 +205,7 @@ export default function GameDetail ({ game, onBack }) {
         <button
           className="primary"
           disabled={busy || !packages}
-          onClick={() => startDownload()}
+          onClick={startDownload}
         >
           {nightOnInside
             ? `Download now (until ${pad(nightMode.endHour)}:00)`
@@ -213,14 +220,18 @@ export default function GameDetail ({ game, onBack }) {
           <button
             className="primary night-queued"
             disabled={busy || queuedSomewhereElse || isActive}
-            onClick={() => startDownload()}
+            onClick={startDownload}
           >
             ☾ Queue update for {pad(nightMode.startHour)}:00
           </button>
         )
       }
       return (
-        <button className="primary" disabled={busy} onClick={() => startDownload()}>
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={startDownload}
+        >
           {nightOnInside
             ? `Update to v${latest} (until ${pad(nightMode.endHour)}:00)`
             : `Update to v${latest}`}
@@ -233,7 +244,9 @@ export default function GameDetail ({ game, onBack }) {
 
   return (
     <div className="detail">
-      <button className="back" onClick={onBack}>← Library</button>
+      <button className="back" onClick={onBack}>
+        ← Library
+      </button>
 
       <section className="detail-hero" style={{ '--accent': game.accent }}>
         <div
@@ -256,7 +269,11 @@ export default function GameDetail ({ game, onBack }) {
           </p>
 
           {nightMode?.enabled && (
-            <NightBanner nightMode={nightMode} isQueued={isQueued} isActive={isActive} />
+            <NightBanner
+              nightMode={nightMode}
+              isQueued={isQueued}
+              isActive={isActive}
+            />
           )}
 
           <div className="detail-actions">
@@ -304,6 +321,14 @@ export default function GameDetail ({ game, onBack }) {
                 <dd>{fmtBytes(packages.totalSize)}</dd>
               </div>
               <div>
+                <dt>Volumes</dt>
+                <dd>{packages.gamePkgs?.length ?? 0}</dd>
+              </div>
+              <div>
+                <dt>Audio packs</dt>
+                <dd>{packages.audioPkgs?.length ?? 0}</dd>
+              </div>
+              <div>
                 <dt>Latest</dt>
                 <dd>v{packages.version}</dd>
               </div>
@@ -320,17 +345,15 @@ export default function GameDetail ({ game, onBack }) {
                 value={installed ? voiceovers.main : newVoice}
                 onChange={(e) => handleVoiceChange(e.target.value)}
               >
-                {(installed ? voiceovers.available : voiceovers.available).map(
-                  (voice) => (
-                    <option key={voice} value={voice}>
-                      {voice}
-                      {installed &&
-                        (voiceovers.installed.includes(voice)
-                          ? ' ✓ installed'
-                          : ' — not installed')}
-                    </option>
-                  )
-                )}
+                {voiceovers.available.map((voice) => (
+                  <option key={voice} value={voice}>
+                    {voice}
+                    {installed &&
+                      (voiceovers.installed.includes(voice)
+                        ? ' ✓ installed'
+                        : ' — not installed')}
+                  </option>
+                ))}
               </select>
             </label>
             {installed && (
@@ -346,12 +369,9 @@ export default function GameDetail ({ game, onBack }) {
           {verifyResult && !verifyResult.ok && (
             <div className="verify-box">
               <strong>Integrity check failed</strong>
-              <p>
-                {verifyResult.missing.length} missing ·{' '}
-                {verifyResult.corrupted.length} corrupted
-              </p>
+              <p>{verifyResult.reason ?? 'Files are missing or corrupted'}</p>
               <button className="primary" disabled={busy} onClick={repair}>
-                Repair broken files
+                Re-download missing files
               </button>
             </div>
           )}
@@ -366,7 +386,10 @@ export default function GameDetail ({ game, onBack }) {
       </div>
 
       {showRemoveModal && (
-        <div className="modal-overlay" onClick={() => setShowRemoveModal(false)}>
+        <div
+          className="modal-overlay"
+          onClick={() => setShowRemoveModal(false)}
+        >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Remove {game.name}?</h3>
             <p>
@@ -374,7 +397,10 @@ export default function GameDetail ({ game, onBack }) {
               game files, including downloaded voice packs.
             </p>
             <div className="modal-actions">
-              <button className="ghost" onClick={() => setShowRemoveModal(false)}>
+              <button
+                className="ghost"
+                onClick={() => setShowRemoveModal(false)}
+              >
                 Cancel
               </button>
               <button className="danger" onClick={confirmRemove}>
@@ -393,7 +419,8 @@ function NightBanner ({ nightMode, isQueued, isActive }) {
     return (
       <div className="night-banner active">
         <span className="dot" />
-        Night window active — downloads will stop at {pad(nightMode.endHour)}:00
+        Night window active — downloads will stop at{' '}
+        {pad(nightMode.endHour)}:00
       </div>
     )
   }
@@ -419,4 +446,4 @@ function NightBanner ({ nightMode, isQueued, isActive }) {
       Night mode on — download presses queue to {pad(nightMode.startHour)}:00
     </div>
   )
-                                     }
+    }
