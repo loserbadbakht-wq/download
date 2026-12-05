@@ -311,3 +311,5 @@ button.primary.queued {
   .detail-grid { grid-template-columns: 1fr; }
   .topbar-right { gap: 8px; }
   }
+.space-hint { font-size: 12px; margin: 6px 0 14px; }
+.space-hint.danger { color: #ff9aa9; font-weight: 600; }
