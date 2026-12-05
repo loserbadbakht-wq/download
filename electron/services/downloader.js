@@ -3,10 +3,20 @@ const fs = require('fs-extra')
 const path = require('path')
 const crypto = require('crypto')
 const axios = require('axios')
-const yauzl = require('yauzl')
+const { execFile } = require('child_process')
+const { promisify } = require('util')
 const { pipeline } = require('stream/promises')
-const { flattenChunks } = require('./manifest')
+const sevenBin = require('7zip-bin')
 const { retryForever } = require('./retry')
+
+const execFileAsync = promisify(execFile)
+
+const VOICE_TO_LANG = {
+  Chinese: 'zh-cn',
+  English: 'en-us',
+  Japanese: 'ja-jp',
+  Korean: 'ko-kr'
+}
 
 class ChunkDownloader extends EventEmitter {
   constructor () {
@@ -23,122 +33,136 @@ class ChunkDownloader extends EventEmitter {
     this.cancelled = true
   }
 
-  async start ({ manifest, targetDir, baseUrl, concurrency = 4, repairPaths = null }) {
+  async start ({ gamePkgs, audioPkgs, targetDir, selectedVoice }) {
     this.cancelled = false
     this.startedAt = Date.now()
     this.completedBytes = 0
     this.activeBytes.clear()
 
     await fs.ensureDir(targetDir)
-    const chunkDir = path.join(targetDir, '.hoyo-chunks')
-    await fs.emptyDir(chunkDir)
+    const tmpDir = path.join(targetDir, '.hoyo-tmp')
+    await fs.ensureDir(tmpDir)
 
-    let chunks = flattenChunks(manifest, baseUrl)
-    if (repairPaths?.length) {
-      const set = new Set(repairPaths.map((p) => p.replace(/\\/g, '/')))
-      chunks = chunks.filter((c) => set.has(c.filePath))
-    }
+    const wantLang = VOICE_TO_LANG[selectedVoice]
+    const audioToGet = wantLang
+      ? (audioPkgs ?? []).filter((a) => a.language === wantLang)
+      : []
 
-    this.totalBytes = chunks.reduce((s, c) => s + c.compressedSize, 0)
-    this.emit('state', { state: 'downloading', totalChunks: chunks.length })
+    const allFiles = [...gamePkgs, ...audioToGet]
+    this.totalBytes = allFiles.reduce((s, f) => s + f.size, 0)
 
-    let cursor = 0
-    const workers = Array.from({ length: Math.min(concurrency, chunks.length) }, async () => {
-      while (!this.cancelled) {
-        const i = cursor++
-        if (i >= chunks.length) break
-        const chunk = chunks[i]
-        await retryForever(
-          () => this.downloadOne(chunk, chunkDir, targetDir),
-          {
-            signal: this,
-            onRetry: (err, attempt, delay) => {
-              this.emit('state', {
-                state: 'retrying',
-                chunk: chunk.filePath,
-                attempt,
-                delay,
-                message: err.message
-              })
-            }
+    this.emit('state', { state: 'downloading', totalFiles: allFiles.length })
+
+    for (const file of allFiles) {
+      if (this.cancelled) break
+      const filename = filenameFor(file.url)
+      const dest = path.join(tmpDir, filename)
+
+      await retryForever(
+        () => this.downloadOne(file, dest),
+        {
+          signal: this,
+          onRetry: (err, attempt, delay) => {
+            this.emit('state', {
+              state: 'retrying',
+              chunk: filename,
+              attempt,
+              delay,
+              message: err.message
+            })
           }
-        )
+        }
+      )
 
-        this.completedBytes += chunk.compressedSize
-        this.activeBytes.delete(chunk.url)
-        this.emitProgress(chunk, chunks.length)
-      }
-    })
-
-    await Promise.all(workers)
-    await fs.remove(chunkDir)
+      this.completedBytes += file.size
+      this.activeBytes.delete(file.url)
+      this.emitProgress(filename)
+    }
 
     if (this.cancelled) {
       this.emit('state', { state: 'cancelled' })
       throw new Error('cancelled')
     }
 
+    this.emit('state', { state: 'extracting' })
+    await this.extractAll(gamePkgs, audioToGet, tmpDir, targetDir)
+
+    await fs.remove(tmpDir)
     this.emit('state', { state: 'done' })
-    this.emitProgress(null, chunks.length, true)
+    this.emitProgress(null, true)
   }
 
-  async downloadOne (chunk, chunkDir, targetDir) {
-    const ext = chunk.urlSuffix.split('.').pop()?.split('?')[0] || 'chunk'
-    const safeName = crypto.createHash('md5').update(chunk.url).digest('hex')
-    const archivePath = path.join(chunkDir, `${safeName}.${ext}`)
-    const partialPath = `${archivePath}.part`
-
-    await fs.remove(partialPath)
+  async downloadOne (file, dest) {
+    // Resume: skip if the volume already exists with the correct MD5
+    if (await fs.pathExists(dest)) {
+      if (file.md5) {
+        const actual = await md5File(dest)
+        if (actual.toLowerCase() === file.md5.toLowerCase()) {
+          this.activeBytes.set(file.url, file.size)
+          return
+        }
+      }
+      await fs.remove(dest)
+    }
 
     const response = await axios({
-      url: chunk.url,
+      url: file.url,
       method: 'GET',
       responseType: 'stream',
-      timeout: 120000,
-      maxRedirects: 5,
-      headers: { 'Accept-Encoding': 'identity' }
+      timeout: 300000,
+      maxRedirects: 5
     })
 
     let received = 0
     response.data.on('data', (buf) => {
       received += buf.length
-      this.activeBytes.set(chunk.url, received)
-      this.emitProgress(chunk)
+      this.activeBytes.set(file.url, received)
+      this.emitProgress(filenameFor(file.url))
     })
 
-    await pipeline(response.data, fs.createWriteStream(partialPath))
+    await pipeline(response.data, fs.createWriteStream(dest))
 
-    if (chunk.compressedSize && received !== chunk.compressedSize) {
-      throw new Error(
-        `size mismatch: expected ${chunk.compressedSize}, got ${received}`
+    if (file.size && received !== file.size) {
+      throw new Error(`size mismatch: expected ${file.size}, got ${received}`)
+    }
+
+    if (file.md5) {
+      const actual = await md5File(dest)
+      if (actual.toLowerCase() !== file.md5.toLowerCase()) {
+        await fs.remove(dest)
+        throw new Error(`md5 mismatch (${actual})`)
+      }
+    }
+  }
+
+  async extractAll (gamePkgs, audioPkgs, tmpDir, targetDir) {
+    const seven = sevenBin.path7za
+
+    // Base game: extract from the first volume (.001). 7-Zip discovers
+    // the rest automatically when all volumes are in the same folder.
+    if (gamePkgs.length) {
+      const primaryPath = path.join(tmpDir, filenameFor(gamePkgs[0].url))
+      await execFileAsync(
+        seven,
+        ['x', primaryPath, `-o${targetDir}`, '-y'],
+        { maxBuffer: 16 * 1024 * 1024 }
       )
     }
 
-    // Verify chunk archive integrity before extracting.
-    if (chunk.md5) {
-      const actual = await md5File(partialPath)
-      if (actual.toLowerCase() !== chunk.md5.toLowerCase()) {
-        await fs.remove(partialPath)
-        throw new Error(`chunk md5 mismatch (${actual})`)
+    // Audio packages are single archives (.zip or .7z)
+    for (const audio of audioPkgs) {
+      const audioPath = path.join(tmpDir, filenameFor(audio.url))
+      if (await fs.pathExists(audioPath)) {
+        await execFileAsync(
+          seven,
+          ['x', audioPath, `-o${targetDir}`, '-y'],
+          { maxBuffer: 16 * 1024 * 1024 }
+        )
       }
     }
-
-    await fs.move(partialPath, archivePath, { overwrite: true })
-
-    // Extract into the game directory, then delete the archive immediately.
-    if (isZipLike(ext)) {
-      await extractZipSafe(archivePath, targetDir)
-    } else {
-      // Non-zip chunks are raw assets: place at the declared file path.
-      const out = path.join(targetDir, chunk.filePath)
-      await fs.ensureDir(path.dirname(out))
-      await fs.move(archivePath, out, { overwrite: true })
-    }
-
-    await fs.remove(archivePath)
   }
 
-  emitProgress (chunk, totalChunks, force = false) {
+  emitProgress (chunk, force = false) {
     const now = Date.now()
     if (!force && now - this.lastEmit < 200) return
     this.lastEmit = now
@@ -153,14 +177,13 @@ class ChunkDownloader extends EventEmitter {
       downloadedBytes: downloaded,
       totalBytes: this.totalBytes,
       speed: downloaded / elapsed,
-      chunk: chunk?.filePath ?? null,
-      totalChunks
+      chunk
     })
   }
 }
 
-function isZipLike (ext) {
-  return ['zip', 'apk', 'jar'].includes(ext.toLowerCase())
+function filenameFor (url) {
+  return url.split('/').pop().split('?')[0]
 }
 
 function md5File (file) {
@@ -170,46 +193,6 @@ function md5File (file) {
     stream.on('data', (d) => hash.update(d))
     stream.on('end', () => resolve(hash.digest('hex')))
     stream.on('error', reject)
-  })
-}
-
-function extractZipSafe (zipPath, targetDir) {
-  const rootDir = path.resolve(targetDir)
-
-  return new Promise((resolve, reject) => {
-    yauzl.open(zipPath, { lazyEntries: true, autoClose: true }, (err, zip) => {
-      if (err) return reject(err)
-
-      zip.on('error', reject)
-      zip.on('end', resolve)
-
-      zip.on('entry', (entry) => {
-        const dest = path.resolve(rootDir, entry.fileName)
-        if (dest !== rootDir && !dest.startsWith(rootDir + path.sep)) {
-          return reject(new Error(`zip slip blocked: ${entry.fileName}`))
-        }
-
-        if (/\/$/.test(entry.fileName)) {
-          fs.ensureDir(dest)
-            .then(() => zip.readEntry())
-            .catch(reject)
-          return
-        }
-
-        fs.ensureDir(path.dirname(dest))
-          .then(() => {
-            zip.openReadStream(entry, (err2, rs) => {
-              if (err2) return reject(err2)
-              pipeline(rs, fs.createWriteStream(dest))
-                .then(() => zip.readEntry())
-                .catch(reject)
-            })
-          })
-          .catch(reject)
-      })
-
-      zip.readEntry()
-    })
   })
 }
 
