@@ -46,7 +46,7 @@ jobs:
       - name: Build renderer (Vite)
         run: npm run build
 
-      - name: Package EXE
+      - name: Package portable EXE
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --win --publish never
@@ -71,27 +71,21 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Wire up LFS filters in this clone (checkout used lfs:false)
           git lfs install --local
           git lfs track "releases/*.exe" >/dev/null
 
-          # Land on main regardless of what triggered us
           git fetch origin main
           git checkout -B main origin/main
 
           mkdir -p releases
           cp "$EXE" releases/
 
-          # Clean filter turns the copied .exe into an LFS pointer
           git add releases/ .gitattributes 2>/dev/null || git add releases/
 
-          # No-op if bytes are identical (same LFS oid → no staged diff)
           if git diff --cached --quiet; then
             echo "EXE unchanged (same LFS object) — nothing to commit"
             exit 0
           fi
 
           git commit -m "chore(release): update ${FILENAME} [skip ci]"
-
-          # Pushes the branch and its LFS objects in one shot
           git push origin main
