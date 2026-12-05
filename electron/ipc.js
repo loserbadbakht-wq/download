@@ -7,7 +7,17 @@ const { ChunkDownloader } = require('./services/downloader')
 const { verifyManifest } = require('./services/integrity')
 const { checkGameVersion } = require('./services/version')
 const { listDrives } = require('./services/drives')
-const { readConfig, setGameInstallDir } = require('./config')
+const {
+  readConfig,
+  setGameInstallDir,
+  setNightModeEnabled,
+  resolveDataDir
+} = require('./config')
+const {
+  readState,
+  writeState,
+  clearState
+} = require('./services/downloadState')
 const {
   detectVoiceovers,
   setMainVoiceover,
@@ -41,6 +51,7 @@ function registerIpc (getWin) {
       now: now.toISOString(),
       localTime: now.toLocaleTimeString('en-GB', { hour12: false }),
       localDate: now.toLocaleDateString('en-GB'),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       startHour: START_HOUR,
       endHour: END_HOUR,
       inWindow: inWin,
@@ -57,10 +68,26 @@ function registerIpc (getWin) {
     send('hoyo:night-mode:state', nightState())
   }
 
+  // Persist active || pending job; strip repairPaths (rebuilt by verify on resume).
+  async function saveJobState () {
+    const job = activeGame || pendingGame
+    if (!job) {
+      await clearState()
+      return
+    }
+    const { repairPaths, ...rest } = job
+    await writeState({
+      job: { ...rest, resume: true },
+      status: activeGame ? 'active' : 'pending',
+      savedAt: new Date().toISOString()
+    })
+  }
+
   async function doStart (payload) {
     if (activeDownloader) throw new Error('A download is already running')
 
     activeGame = payload
+    await saveJobState()
     broadcastNightModeState()
 
     const d = new ChunkDownloader()
@@ -72,6 +99,7 @@ function registerIpc (getWin) {
       send('hoyo:download:state', { ...s, gameId: payload.gameId })
     )
 
+    let succeeded = false
     try {
       const manifest = await loadManifest(payload.manifestUrl)
       const baseUrl = payload.chunkBaseUrl || manifest.chunkBaseUrl
@@ -99,6 +127,7 @@ function registerIpc (getWin) {
             state: 'done',
             message: 'All files already present'
           })
+          succeeded = true
           return { ok: true, alreadyComplete: true }
         }
 
@@ -119,13 +148,13 @@ function registerIpc (getWin) {
         installedAt: new Date().toISOString()
       })
 
-      // Create voice registry for fresh installs
       await ensureVoiceRegistryForNewInstall(
         payload.gameId,
         payload.targetDir,
         payload.voice || 'English'
       )
 
+      succeeded = true
       return { ok: true }
     } catch (e) {
       if (d.cancelled || /cancelled/i.test(e.message)) {
@@ -135,6 +164,11 @@ function registerIpc (getWin) {
     } finally {
       if (activeDownloader === d) activeDownloader = null
       if (activeGame === payload) activeGame = null
+
+      // Success → clear/refresh state. Failure/cancel → leave state so we resume.
+      if (succeeded) {
+        await saveJobState()
+      }
       broadcastNightModeState()
     }
   }
@@ -153,6 +187,7 @@ function registerIpc (getWin) {
       if (inWin && pendingGame && !activeDownloader) {
         const job = pendingGame
         pendingGame = null
+        saveJobState().catch(() => {})
         broadcastNightModeState()
         doStart({ ...job, resume: true }).catch((e) =>
           send('hoyo:download:state', {
@@ -166,6 +201,7 @@ function registerIpc (getWin) {
       if (!inWin && activeDownloader && activeGame) {
         const job = activeGame
         pendingGame = { ...job, resume: true }
+        saveJobState().catch(() => {})
         broadcastNightModeState()
         activeDownloader.cancel()
       }
@@ -174,12 +210,49 @@ function registerIpc (getWin) {
     }, 5000)
   }
 
+  async function restoreFromDisk () {
+    let saved
+    try {
+      saved = await readState()
+    } catch {
+      return
+    }
+    if (!saved?.job) return
+
+    const job = { ...saved.job, resume: true, repairPaths: null }
+
+    // Night mode on + outside window → defer to next window (which will
+    // also survive another restart because we persist immediately).
+    if (nightModeEnabled && !isInWindow()) {
+      pendingGame = job
+      await saveJobState()
+      broadcastNightModeState()
+      return
+    }
+
+    // Auto-resume now.
+    try {
+      await doStart(job)
+    } catch (e) {
+      pendingGame = job
+      await saveJobState()
+      broadcastNightModeState()
+      send('hoyo:download:state', {
+        gameId: job.gameId,
+        state: 'error',
+        message: e.message
+      })
+    }
+  }
+
+  // ── Manifest fetch (used by "Check integrity", no download) ─────
+
   ipcMain.handle('hoyo:manifest', async (_e, url) => loadManifest(url))
 
+  // ── Game/package queries ────────────────────────────────────────
+
   ipcMain.handle('hoyo:games', async () => getGameList())
-
   ipcMain.handle('hoyo:packages', async (_e, gameId) => getGamePackages(gameId))
-
   ipcMain.handle('hoyo:check-version', async (_e, { gameId, installDir }) =>
     checkGameVersion(gameId, installDir)
   )
@@ -191,31 +264,45 @@ function registerIpc (getWin) {
     return result
   })
 
+  // ── Download control ────────────────────────────────────────────
+
   ipcMain.handle('hoyo:download:start', async (_e, payload) => {
-    // Only schedule when the user explicitly pressed Download
     if (nightModeEnabled && !isInWindow()) {
       if (pendingGame) throw new Error('Another game is already queued')
       if (activeDownloader) throw new Error('A download is already running')
       pendingGame = payload
+      await saveJobState()
       broadcastNightModeState()
       return { ok: true, queued: true, msUntilStart: msUntilWindowStart() }
     }
     return doStart(payload)
   })
 
-  // Pause: stop the downloader, queue it for the next window if night mode is on
   ipcMain.handle('hoyo:download:cancel', async () => {
     const job = activeGame
     if (activeDownloader) activeDownloader.cancel()
-    if (nightModeEnabled && job) {
+
+    if (nightModeEnabled && job && !isInWindow()) {
+      // Outside window with night mode → pause-to-schedule
       pendingGame = { ...job, resume: true }
+      await saveJobState()
+    } else {
+      // Explicit pause → clear (user must click Download to resume)
+      pendingGame = null
+      await clearState()
     }
+
     broadcastNightModeState()
     return { ok: true }
   })
 
+  // ── Uninstall + voices ──────────────────────────────────────────
+
   ipcMain.handle('hoyo:uninstall', async (_e, { gameId, targetDir }) => {
     await fs.remove(targetDir)
+    if (pendingGame?.gameId === gameId) pendingGame = null
+    await saveJobState()
+    broadcastNightModeState()
     return { ok: true }
   })
 
@@ -223,19 +310,44 @@ function registerIpc (getWin) {
     detectVoiceovers(gameId, installDir)
   )
 
-  ipcMain.handle('hoyo:voice:set-main', async (_e, { gameId, installDir, voice }) => {
-    await setMainVoiceover(gameId, installDir, voice)
-    return { ok: true }
-  })
+  ipcMain.handle(
+    'hoyo:voice:set-main',
+    async (_e, { gameId, installDir, voice }) => {
+      await setMainVoiceover(gameId, installDir, voice)
+      return { ok: true }
+    }
+  )
+
+  // ── Night mode ──────────────────────────────────────────────────
 
   ipcMain.handle('hoyo:night-mode:get', () => nightState())
 
-  ipcMain.handle('hoyo:night-mode:set', (_e, enabled) => {
+  ipcMain.handle('hoyo:night-mode:set', async (_e, enabled) => {
+    const wasEnabled = nightModeEnabled
     nightModeEnabled = Boolean(enabled)
-    // Do NOT auto-schedule here; only explicit Download presses queue jobs.
-    broadcastNightModeState()
+    await setNightModeEnabled(nightModeEnabled)
+
+    // Turning night mode OFF with a queued job → start it now.
+    if (wasEnabled && !nightModeEnabled && pendingGame && !activeDownloader) {
+      const job = pendingGame
+      pendingGame = null
+      await saveJobState()
+      broadcastNightModeState()
+      doStart({ ...job, resume: true }).catch((e) =>
+        send('hoyo:download:state', {
+          gameId: job.gameId,
+          state: 'error',
+          message: e.message
+        })
+      )
+    } else {
+      broadcastNightModeState()
+    }
+
     return nightState()
   })
+
+  // ── Files, drives, config ───────────────────────────────────────
 
   ipcMain.handle('hoyo:pick-folder', async () => {
     const win = getWin()
@@ -246,19 +358,34 @@ function registerIpc (getWin) {
   })
 
   ipcMain.handle('hoyo:drives', async () => listDrives())
-
   ipcMain.handle('hoyo:open-path', async (_e, p) => {
     await shell.openPath(p)
   })
-
   ipcMain.handle('hoyo:config:get', async () => readConfig())
-
   ipcMain.handle('hoyo:config:set-install', async (_e, { gameId, dir }) => {
     await setGameInstallDir(gameId, dir)
     return { ok: true }
   })
+  ipcMain.handle('hoyo:data-dir', () => resolveDataDir())
 
-  ensureTicker()
+  // ── Startup: load prefs → mount ticker → restore unfinished job ─
+
+  readConfig()
+    .then((cfg) => {
+      nightModeEnabled = Boolean(cfg.nightModeEnabled)
+      broadcastNightModeState()
+      ensureTicker()
+    })
+    .catch(() => {
+      ensureTicker()
+    })
+
+  // Give the renderer time to mount before replaying state events.
+  setTimeout(() => {
+    restoreFromDisk().catch((e) =>
+      console.error('restoreFromDisk failed:', e)
+    )
+  }, 1200)
 }
 
 module.exports = { registerIpc }
