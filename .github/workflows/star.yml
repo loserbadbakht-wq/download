@@ -147,6 +147,31 @@ jobs:
 
           Write-Host "Replaced HPatch in $patched project(s)."
 
+      - name: Restore System.Net.Http.Json APIs for .NET 10
+        shell: pwsh
+        working-directory: starward
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # The upstream Core sources use GetFromJsonAsync, ReadFromJsonAsync,
+          # and JsonContent. The .NET 11 source setup supplied the namespace
+          # globally; make that import explicit for this retargeted build.
+          $globalUsings = 'src/Starward.Core/GlobalUsings.Proton.cs'
+          @'
+          global using System.Net.Http.Json;
+          '@ | Set-Content -Encoding utf8 $globalUsings
+
+          # Ensure the assembly reference is explicit for the .NET 10 target.
+          $coreProject = 'src/Starward.Core/Starward.Core.csproj'
+          $text = Get-Content $coreProject -Raw
+          if ($text -notmatch 'System\.Net\.Http\.Json') {
+            $reference = '    <PackageReference Include="System.Net.Http.Json" Version="10.0.0" />'
+            $text = $text -replace '</Project>', "  <ItemGroup>`r`n$reference`r`n  </ItemGroup>`r`n</Project>"
+            Set-Content -Path $coreProject -Value $text -Encoding utf8 -NoNewline
+          }
+
+          Write-Host 'Added System.Net.Http.Json global using and .NET 10 package reference.'
+
       - name: Install .NET SDK
         uses: actions/setup-dotnet@v5
         with:
