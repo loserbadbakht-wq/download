@@ -175,6 +175,7 @@ jobs:
           Set-Content -Path $gameInstallProject -Value $projectText -Encoding utf8 -NoNewline
 
           $zstdFiles = @(
+            'src/Starward.GameInstall/HoYoPlayService.cs',
             'src/Starward.GameInstall/HotUpdate/HoYoPlayService.cs',
             'src/Starward.GameInstall/Service/DownloadService.cs',
             'src/Starward.GameInstall/Step/ChunkUpdateStep.cs',
