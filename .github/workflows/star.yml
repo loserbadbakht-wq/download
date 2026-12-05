@@ -1,0 +1,145 @@
+name: Build Starward Proton experiment (.NET 10)
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Branch, tag, or commit from Scighost/Starward'
+        required: true
+        default: 'main'
+        type: string
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/build-proton-net10.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-win-x64:
+    name: Build portable Windows x64 from upstream
+    runs-on: windows-2025-vs2026
+    steps:
+      - name: Check out this repository (destination for build)
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+          path: publisher
+          fetch-depth: 0
+
+      - name: Check out upstream Starward source
+        uses: actions/checkout@v5
+        with:
+          repository: Scighost/Starward
+          ref: ${{ inputs.upstream_ref || 'main' }}
+          path: starward
+          fetch-depth: 1
+
+      - name: Apply experimental .NET 10 compatibility retarget
+        shell: pwsh
+        working-directory: starward
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (-not (Test-Path 'global.json')) {
+            throw 'Could not find global.json in the upstream checkout.'
+          }
+
+          # Match the source experiment: retarget project TFMs and Microsoft
+          # 11.0.0 packages to .NET 10; Serilog.Extensions.Logging 11.0.1
+          # is retargeted to 10.0.0 as in the tested patch.
+          $global = Get-Content 'global.json' -Raw | ConvertFrom-Json
+          $global.sdk.version = '10.0.100'
+          $global.sdk.rollForward = 'latestFeature'
+          $global | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 'global.json'
+
+          $changedFiles = 0
+          Get-ChildItem 'src' -Recurse -Filter '*.csproj' | ForEach-Object {
+            $path = $_.FullName
+            $before = Get-Content $path -Raw
+            $after = $before.Replace('net11.0', 'net10.0')
+            $after = $after.Replace('Version="11.0.0"', 'Version="10.0.0"')
+            $after = $after.Replace('Version="11.0.1"', 'Version="10.0.0"')
+            if ($after -ne $before) {
+              Set-Content -Path $path -Value $after -Encoding utf8 -NoNewline
+              $changedFiles++
+            }
+          }
+
+          if ($changedFiles -eq 0) {
+            throw 'No .NET 11 project files were changed. The upstream project may have changed; review the retarget rules before building.'
+          }
+
+          Write-Host "Updated $changedFiles project file(s) for the .NET 10 experiment."
+          Get-ChildItem 'src' -Recurse -Filter '*.csproj' | Select-String -Pattern 'net11\.0|Version="11\.0\.[01]"' | ForEach-Object { Write-Host $_.Line }
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: starward/global.json
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Create build staging directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path 'starward/build/Starward' | Out-Null
+
+      - name: Build native launcher
+        shell: pwsh
+        working-directory: starward
+        run: |
+          msbuild src/Starward.Launcher/Starward.Launcher.vcxproj `
+            '-property:Configuration=Release;Platform=x64;OutDir=${{ github.workspace }}\starward\build\Starward\'
+          if ($LASTEXITCODE -ne 0) { throw "Native launcher build failed: $LASTEXITCODE" }
+
+      - name: Publish self-contained Windows x64 application
+        shell: pwsh
+        working-directory: starward
+        run: |
+          dotnet publish src/Starward/Starward.csproj `
+            --configuration Release `
+            --runtime win-x64 `
+            --output build/Starward/app-build `
+            -p:Platform=x64 `
+            -p:SelfContained=true `
+            -p:PublishReadyToRun=false `
+            -p:PublishTrimmed=false `
+            -p:Version=0.0.1-proton-net10.${{ github.run_number }} `
+            -p:DefineConstants=DONOT_CHECK_UPDATE
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
+
+      - name: Add build metadata
+        shell: pwsh
+        working-directory: starward
+        run: |
+          "version=proton-net10.${{ github.run_number }}" | Set-Content -Encoding ascii 'build/Starward/version.ini'
+          "upstream=https://github.com/Scighost/Starward" | Add-Content -Encoding ascii 'build/Starward/version.ini'
+          "commit=${{ github.sha }}" | Add-Content -Encoding ascii 'build/Starward/version.ini'
+          "source_commit=$(git rev-parse HEAD)" | Add-Content -Encoding ascii 'build/Starward/version.ini'
+
+      - name: Create portable ZIP
+        shell: pwsh
+        working-directory: starward
+        run: Compress-Archive -Path 'build/Starward/*' -DestinationPath '${{ github.workspace }}\Starward-Proton-net10-win-x64.zip' -Force
+
+      - name: Push portable build to this repository
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $destination = Join-Path '${{ github.workspace }}' 'publisher/builds'
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Copy-Item '${{ github.workspace }}/Starward-Proton-net10-win-x64.zip' $destination -Force
+
+          Set-Location '${{ github.workspace }}/publisher'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add 'builds/Starward-Proton-net10-win-x64.zip'
+
+          if (git diff --cached --quiet) {
+            Write-Host 'Build ZIP is unchanged; nothing to commit.'
+          } else {
+            git commit -m "Add Starward Proton .NET 10 build #${{ github.run_number }}"
+            git push origin "HEAD:${{ github.ref_name }}"
+          }
