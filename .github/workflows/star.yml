@@ -60,6 +60,8 @@ jobs:
             $before = Get-Content $path -Raw
             $after = $before.Replace('net11.0', 'net10.0')
             $after = $after.Replace('Version="11.0.0"', 'Version="10.0.0"')
+            # FusionCache 2.10.0 requires Microsoft.Extensions.Caching.Memory >= 10.0.14.
+            $after = $after.Replace('Microsoft.Extensions.Caching.Memory" Version="10.0.0"', 'Microsoft.Extensions.Caching.Memory" Version="10.0.14"')
             $after = $after.Replace('Version="11.0.1"', 'Version="10.0.0"')
             if ($after -ne $before) {
               Set-Content -Path $path -Value $after -Encoding utf8 -NoNewline
@@ -73,6 +75,77 @@ jobs:
 
           Write-Host "Updated $changedFiles project file(s) for the .NET 10 experiment."
           Get-ChildItem 'src' -Recurse -Filter '*.csproj' | Select-String -Pattern 'net11\.0|Version="11\.0\.[01]"' | ForEach-Object { Write-Host $_.Line }
+
+      - name: Replace .NET 11-only HPatch package with a launch-test stub
+        shell: pwsh
+        working-directory: starward
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # HPatch 0.1.1 only ships a net11.0 assembly. Retargeting its
+          # NuGet metadata does NOT make that assembly compatible with .NET 10.
+          # For this Proton startup experiment, replace it with a small stub.
+          # Any HDiff patch operation fails explicitly; ordinary app startup
+          # and non-patch functionality can still be tested.
+          $compat = 'src/Starward.HPatch.Compat'
+          New-Item -ItemType Directory -Force -Path $compat | Out-Null
+
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net10.0</TargetFramework>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <Nullable>enable</Nullable>
+            </PropertyGroup>
+          </Project>
+          '@ | Set-Content -Encoding utf8 (Join-Path $compat 'Starward.HPatch.Compat.csproj')
+
+          @'
+          namespace HPatch;
+
+          public static class HPatch
+          {
+              public static Task TryPatchAsync(
+                  Stream? source,
+                  Stream diff,
+                  Stream target,
+                  CancellationToken cancellationToken = default)
+              {
+                  throw new PlatformNotSupportedException(
+                      "HDiff patching is disabled in this Proton compatibility build.");
+              }
+          }
+          '@ | Set-Content -Encoding utf8 (Join-Path $compat 'HPatch.cs')
+
+          $patched = 0
+          Get-ChildItem 'src' -Recurse -Filter '*.csproj' | ForEach-Object {
+            $path = $_.FullName
+            $text = Get-Content $path -Raw
+            if ($text -match '<PackageReference Include="Starward\.HPatch"') {
+              $text = [regex]::Replace($text, '\s*<PackageReference Include="Starward\.HPatch"[^>]*/>', '')
+              if ($text -notmatch 'Starward\.HPatch\.Compat\.csproj') {
+                $reference = '    <ProjectReference Include="..\Starward.HPatch.Compat\Starward.HPatch.Compat.csproj" />'
+                $text = $text -replace '</Project>', "  <ItemGroup>`r`n$reference`r`n  </ItemGroup>`r`n</Project>"
+              }
+              Set-Content -Path $path -Value $text -Encoding utf8 -NoNewline
+              $patched++
+              Write-Host "Replaced HPatch package reference in $path"
+            }
+          }
+
+          if ($patched -eq 0) {
+            throw 'No Starward.HPatch package references were found; upstream layout changed.'
+          }
+
+          # FusionCache 2.10.0 requires Microsoft.Extensions.Caching.Memory >= 10.0.14.
+          $starwardProject = 'src/Starward/Starward.csproj'
+          $text = Get-Content $starwardProject -Raw
+          $text = $text.Replace(
+            '<PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="10.0.0" />',
+            '<PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="10.0.14" />')
+          Set-Content -Path $starwardProject -Value $text -Encoding utf8 -NoNewline
+
+          Write-Host "Replaced HPatch in $patched project(s)."
 
       - name: Install .NET SDK
         uses: actions/setup-dotnet@v5
@@ -94,6 +167,16 @@ jobs:
             '-property:Configuration=Release;Platform=x64;OutDir=${{ github.workspace }}\starward\build\Starward\'
           if ($LASTEXITCODE -ne 0) { throw "Native launcher build failed: $LASTEXITCODE" }
 
+      - name: Restore dependencies from NuGet
+        shell: pwsh
+        working-directory: starward
+        run: |
+          dotnet restore src/Starward/Starward.csproj `
+            --runtime win-x64 `
+            --source 'https://api.nuget.org/v3/index.json' `
+            -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed: $LASTEXITCODE" }
+
       - name: Publish self-contained Windows x64 application
         shell: pwsh
         working-directory: starward
@@ -101,6 +184,7 @@ jobs:
           dotnet publish src/Starward/Starward.csproj `
             --configuration Release `
             --runtime win-x64 `
+            --no-restore `
             --output build/Starward/app-build `
             -p:Platform=x64 `
             -p:SelfContained=true `
@@ -140,6 +224,6 @@ jobs:
           if (git diff --cached --quiet) {
             Write-Host 'Build ZIP is unchanged; nothing to commit.'
           } else {
-            git commit -m "Add Starward Proton .NET 10 build #${{ github.run_number }}"
+            git commit -m "Add Starward Proton .NET 10 startup-test build #${{ github.run_number }}"
             git push origin "HEAD:${{ github.ref_name }}"
           }
