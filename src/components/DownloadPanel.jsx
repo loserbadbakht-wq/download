@@ -7,12 +7,7 @@ function fmtBytes (n) {
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
 }
 
-export default function DownloadPanel ({
-  progress,
-  state,
-  logs,
-  onCancel
-}) {
+export default function DownloadPanel ({ progress, state, logs, onPause }) {
   const percent = progress?.percent ?? 0
   const phase = progress?.phase ?? state?.state ?? 'idle'
 
@@ -30,8 +25,7 @@ export default function DownloadPanel ({
         <div>
           <span>Transferred</span>
           <strong>
-            {fmtBytes(progress?.downloadedBytes)} /{' '}
-            {fmtBytes(progress?.totalBytes)}
+            {fmtBytes(progress?.downloadedBytes)} / {fmtBytes(progress?.totalBytes)}
           </strong>
         </div>
         <div>
@@ -40,9 +34,7 @@ export default function DownloadPanel ({
         </div>
         <div>
           <span>Current chunk</span>
-          <strong className="truncate">
-            {progress?.chunk ?? state?.chunk ?? '—'}
-          </strong>
+          <strong className="truncate">{progress?.chunk ?? state?.chunk ?? '—'}</strong>
         </div>
       </div>
 
@@ -50,8 +42,7 @@ export default function DownloadPanel ({
         <div className="download-log">
           {state?.state === 'retrying' && (
             <p className="retry-line">
-              retry #{state.attempt} in {Math.round(state.delay / 1000)}s —{' '}
-              {state.message}
+              retry #{state.attempt} in {Math.round(state.delay / 1000)}s — {state.message}
             </p>
           )}
           {logs.slice(-4).map((l, i) => (
@@ -61,9 +52,7 @@ export default function DownloadPanel ({
       )}
 
       <div className="download-actions">
-        <button className="danger ghost" onClick={onCancel}>
-          Cancel
-        </button>
+        <button className="ghost" onClick={onPause}>Pause</button>
       </div>
     </div>
   )
@@ -79,7 +68,7 @@ function phaseLabel (phase) {
       retrying: 'Retrying chunk',
       extracting: 'Extracting',
       done: 'Complete',
-      cancelled: 'Cancelled'
+      cancelled: 'Paused'
     }[phase] ?? phase
   )
-}
+            }
