@@ -6,11 +6,14 @@ permissions:
 on:
   workflow_dispatch:
     inputs:
-      folder_name:
-        description: 'Target folder (optional; default: AppleColorEmoji)'
-        required: false
+      link:
+        description: 'URL of the file to download'
+        required: true
         type: string
-        default: 'AppleColorEmoji'
+      name:
+        description: 'New filename, including extension'
+        required: true
+        type: string
 
 jobs:
   download-and-push:
@@ -19,94 +22,57 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download all files
+      - name: Download and rename file
         id: dl
         env:
-          USER_FOLDER: ${{ inputs.folder_name }}
-          ALL_URLS: |
-            https://s6.uupload.ir/filelink/5cq3sgeI3MQw_36bdc20c82/index_9xq24.txt
+          DOWNLOAD_URL: ${{ inputs.link }}
+          NEW_NAME: ${{ inputs.name }}
         run: |
           set -euo pipefail
           UA='Mozilla/5.0'
 
-          # --- sanitize folder_name ---
-          if [ -z "${USER_FOLDER:-}" ]; then
-            USER_FOLDER="AppleColorEmoji"
-          fi
-          USER_FOLDER="${USER_FOLDER#/}"
-          USER_FOLDER="${USER_FOLDER%/}"
-          if [ -z "$USER_FOLDER" ] || printf '%s' "$USER_FOLDER" | grep -qE '(^|/)\.\.(/|$)'; then
-            echo "::error::Invalid folder_name: '${{ inputs.folder_name }}'"
+          # Keep the requested name to a single filename in the repository root.
+          if [ -z "$NEW_NAME" ] || [ "$NEW_NAME" = "." ] || [ "$NEW_NAME" = ".." ] ||
+             [[ "$NEW_NAME" == */* ]] || [[ "$NEW_NAME" == *\\* ]]; then
+            echo "::error::Name must be a filename, not a path."
             exit 1
           fi
 
-          mkdir -p "$USER_FOLDER"
-          DOWNLOADED=0
+          TEMP_FILE=$(mktemp)
+          HEADERS=$(mktemp)
+          trap 'rm -f "$TEMP_FILE" "$HEADERS"' EXIT
 
-          while IFS= read -r url; do
-            url="$(printf '%s' "$url" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-            [ -z "$url" ] && continue
+          # Follow redirects and save the downloaded file temporarily.
+          curl -L -g --fail --retry 3 --retry-delay 5 \
+            -A "$UA" \
+            -D "$HEADERS" \
+            -o "$TEMP_FILE" \
+            "$DOWNLOAD_URL"
 
-            # Resolve filename: Content-Disposition first, then URL path
-            HEADERS=$(mktemp)
-            FINAL_URL=$(curl -sIL -g -A "$UA" -D "$HEADERS" -o /dev/null \
-                          -w '%{url_effective}' "$url" || true)
+          # Rename the downloaded original file to the supplied name.
+          mv "$TEMP_FILE" "$NEW_NAME"
 
-            CD=$(tr -d '\r' < "$HEADERS" | grep -i '^content-disposition:' | tail -n1 || true)
-            FILE_NAME=""
-            if [ -n "$CD" ]; then
-              FILE_NAME=$(printf '%s\n' "$CD" | sed -n "s/.*filename\*=\([^']*\)''\([^;]*\).*/\2/p" | head -n1)
-              [ -n "$FILE_NAME" ] && FILE_NAME=$(printf '%b' "${FILE_NAME//%/\\x}")
-              [ -z "$FILE_NAME" ] && FILE_NAME=$(printf '%s\n' "$CD" | sed -n 's/.*filename="\([^"]*\)".*/\1/p' | head -n1)
-              [ -z "$FILE_NAME" ] && FILE_NAME=$(printf '%s\n' "$CD" | sed -n 's/.*filename=\([^;]*\).*/\1/p' | head -n1 | tr -d '"')
-            fi
-            [ -z "$FILE_NAME" ] && FILE_NAME=$(printf '%s\n' "$FINAL_URL" | sed 's/[?#].*$//' | awk -F'/' '{print $NF}')
-            [ -z "$FILE_NAME" ] && FILE_NAME=$(printf '%s\n' "$url"       | sed 's/[?#].*$//' | awk -F'/' '{print $NF}')
-
-            if [ -z "$FILE_NAME" ]; then
-              echo "::warning::Could not determine filename for $url — skipping"
-              continue
-            fi
-            FILE_NAME=$(basename "$FILE_NAME")
-
-            echo ">> $url"
-            echo "   -> $USER_FOLDER/$FILE_NAME"
-
-            # -g disables curl's globbing so [ ] in URLs are literal
-            curl -L -g --fail --retry 3 --retry-delay 5 \
-              -A "$UA" \
-              -o "$USER_FOLDER/$FILE_NAME" \
-              "$url"
-
-            MIME=$(file --mime-type -b "$USER_FOLDER/$FILE_NAME")
-            echo "   mime: $MIME"
-            DOWNLOADED=$((DOWNLOADED + 1))
-          done <<< "$ALL_URLS"
-
-          if [ "$DOWNLOADED" -eq 0 ]; then
-            echo "::error::No files downloaded."
-            exit 1
-          fi
-
-          echo "folder_name=$USER_FOLDER" >> "$GITHUB_OUTPUT"
-          echo "Downloaded $DOWNLOADED files into $USER_FOLDER/"
-          ls -la "$USER_FOLDER"
+          MIME=$(file --mime-type -b "$NEW_NAME")
+          echo "Downloaded and renamed file to: $NEW_NAME"
+          echo "MIME type: $MIME"
+          echo "file_name=$NEW_NAME" >> "$GITHUB_OUTPUT"
+          ls -l "$NEW_NAME"
 
       - name: Commit and push
         env:
-          FOLDER_NAME: ${{ steps.dl.outputs.folder_name }}
+          FILE_NAME: ${{ steps.dl.outputs.file_name }}
         run: |
           set -euo pipefail
 
-          git config user.name  "github-actions[bot]"
+          git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add -f "$FOLDER_NAME"
+          git add -f -- "$FILE_NAME"
 
           if git diff --cached --quiet; then
             echo "Nothing to commit"
             exit 0
           fi
 
-          git commit -m "Add ${FOLDER_NAME}"
+          git commit -m "Add $FILE_NAME"
           git push
