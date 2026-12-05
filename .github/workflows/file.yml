@@ -24,7 +24,7 @@ jobs:
         env:
           USER_FOLDER: ${{ inputs.folder_name }}
           ALL_URLS: |
-            link
+            https://s6.uupload.ir/filelink/5cq3sgeI3MQw_36bdc20c82/index_9xq24.txt
         run: |
           set -euo pipefail
           UA='Mozilla/5.0'
