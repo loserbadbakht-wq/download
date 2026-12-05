@@ -14,13 +14,8 @@ function pad (n) {
 }
 
 export default function GameDetail ({ game, onBack }) {
-  const {
-    config,
-    versionInfo,
-    setInstallDir,
-    refreshVersion,
-    nightMode
-  } = useAppStore()
+  const { config, versionInfo, setInstallDir, refreshVersion, nightMode } =
+    useAppStore()
 
   const installDir =
     config.installs?.[game.id] ?? `${window.hoyo?.home ?? '~'}/Games/${game.short}`
@@ -31,6 +26,13 @@ export default function GameDetail ({ game, onBack }) {
   const [logs, setLogs] = useState([])
   const [verifyResult, setVerifyResult] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [showRemoveModal, setShowRemoveModal] = useState(false)
+  const [voiceovers, setVoiceovers] = useState({
+    installed: [],
+    main: 'English',
+    available: ['Chinese', 'English', 'Japanese', 'Korean']
+  })
+  const [newVoice, setNewVoice] = useState('English')
   const cleanupRef = useRef(null)
 
   const info = versionInfo[game.id]
@@ -55,9 +57,7 @@ export default function GameDetail ({ game, onBack }) {
     const offProgress = window.hoyo.onDownloadProgress((p) => {
       if (p.gameId !== game.id) return
       setProgress(p)
-      if (p.phase === 'verify') {
-        setDownloadState({ state: 'verifying' })
-      }
+      if (p.phase === 'verify') setDownloadState({ state: 'verifying' })
     })
     const offState = window.hoyo.onDownloadState((s) => {
       if (s.gameId !== game.id) return
@@ -75,6 +75,17 @@ export default function GameDetail ({ game, onBack }) {
     }
   }, [game.id])
 
+  useEffect(() => {
+    if (!installed) return
+    window.hoyo
+      .voiceDetect(game.id, installDir)
+      .then((v) => {
+        setVoiceovers(v)
+        setNewVoice(v.main)
+      })
+      .catch(() => {})
+  }, [game.id, installDir, installed])
+
   const defaultDir = installDir
 
   const startDownload = async ({ repairPaths = null } = {}) => {
@@ -91,7 +102,8 @@ export default function GameDetail ({ game, onBack }) {
         manifestUrl: packages.manifestUrl,
         chunkBaseUrl: packages.chunkBaseUrl,
         targetDir: defaultDir,
-        repairPaths
+        repairPaths,
+        voice: newVoice
       })
 
       if (res?.queued) {
@@ -142,6 +154,24 @@ export default function GameDetail ({ game, onBack }) {
     await startDownload({ repairPaths: verifyResult.brokenPaths })
   }
 
+  const handleVoiceChange = async (voice) => {
+    setNewVoice(voice)
+    if (installed) {
+      await window.hoyo.voiceSetMain({
+        gameId: game.id,
+        installDir: defaultDir,
+        voice
+      })
+      setVoiceovers((prev) => ({ ...prev, main: voice }))
+    }
+  }
+
+  const confirmRemove = async () => {
+    setShowRemoveModal(false)
+    await window.hoyo.uninstall({ gameId: game.id, targetDir: defaultDir })
+    await refreshVersion(game.id, defaultDir)
+  }
+
   const renderPrimary = () => {
     if (isQueued) {
       return (
@@ -190,11 +220,7 @@ export default function GameDetail ({ game, onBack }) {
         )
       }
       return (
-        <button
-          className="primary"
-          disabled={busy}
-          onClick={() => startDownload()}
-        >
+        <button className="primary" disabled={busy} onClick={() => startDownload()}>
           {nightOnInside
             ? `Update to v${latest} (until ${pad(nightMode.endHour)}:00)`
             : `Update to v${latest}`}
@@ -207,9 +233,7 @@ export default function GameDetail ({ game, onBack }) {
 
   return (
     <div className="detail">
-      <button className="back" onClick={onBack}>
-        ← Library
-      </button>
+      <button className="back" onClick={onBack}>← Library</button>
 
       <section className="detail-hero" style={{ '--accent': game.accent }}>
         <div
@@ -232,11 +256,7 @@ export default function GameDetail ({ game, onBack }) {
           </p>
 
           {nightMode?.enabled && (
-            <NightBanner
-              nightMode={nightMode}
-              isQueued={isQueued}
-              isActive={isActive}
-            />
+            <NightBanner nightMode={nightMode} isQueued={isQueued} isActive={isActive} />
           )}
 
           <div className="detail-actions">
@@ -251,6 +271,12 @@ export default function GameDetail ({ game, onBack }) {
                   onClick={() => window.hoyo.openPath(defaultDir)}
                 >
                   Open folder
+                </button>
+                <button
+                  className="danger remove-btn"
+                  onClick={() => setShowRemoveModal(true)}
+                >
+                  Remove
                 </button>
               </>
             )}
@@ -286,6 +312,37 @@ export default function GameDetail ({ game, onBack }) {
         </div>
 
         <div className="panel">
+          <div className="voiceover-panel">
+            <h3>Voiceover</h3>
+            <label>
+              {installed ? 'Main voice' : 'Install voice'}
+              <select
+                value={installed ? voiceovers.main : newVoice}
+                onChange={(e) => handleVoiceChange(e.target.value)}
+              >
+                {(installed ? voiceovers.available : voiceovers.available).map(
+                  (voice) => (
+                    <option key={voice} value={voice}>
+                      {voice}
+                      {installed &&
+                        (voiceovers.installed.includes(voice)
+                          ? ' ✓ installed'
+                          : ' — not installed')}
+                    </option>
+                  )
+                )}
+              </select>
+            </label>
+            {installed && (
+              <p className="muted voice-installed">
+                Installed:{' '}
+                {voiceovers.installed.length
+                  ? voiceovers.installed.join(', ')
+                  : 'none detected'}
+              </p>
+            )}
+          </div>
+
           {verifyResult && !verifyResult.ok && (
             <div className="verify-box">
               <strong>Integrity check failed</strong>
@@ -303,10 +360,30 @@ export default function GameDetail ({ game, onBack }) {
             progress={progress}
             state={downloadState}
             logs={logs}
-            onCancel={() => window.hoyo.cancelDownload()}
+            onPause={() => window.hoyo.cancelDownload()}
           />
         </div>
       </div>
+
+      {showRemoveModal && (
+        <div className="modal-overlay" onClick={() => setShowRemoveModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Remove {game.name}?</h3>
+            <p>
+              This permanently deletes <strong>{defaultDir}</strong> and all
+              game files, including downloaded voice packs.
+            </p>
+            <div className="modal-actions">
+              <button className="ghost" onClick={() => setShowRemoveModal(false)}>
+                Cancel
+              </button>
+              <button className="danger" onClick={confirmRemove}>
+                Remove
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -342,4 +419,4 @@ function NightBanner ({ nightMode, isQueued, isActive }) {
       Night mode on — download presses queue to {pad(nightMode.startHour)}:00
     </div>
   )
-}
+                                     }
