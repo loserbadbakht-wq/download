@@ -6,14 +6,8 @@ import SystemClock from './components/SystemClock'
 import { useAppStore } from './store/useAppStore'
 
 export default function App () {
-  const {
-    games,
-    loading,
-    selectedGame,
-    selectGame,
-    loadGames,
-    initNightMode
-  } = useAppStore()
+  const { games, loading, selectedGame, selectGame, loadGames, initNightMode } =
+    useAppStore()
 
   useEffect(() => {
     loadGames()
@@ -28,8 +22,8 @@ export default function App () {
           <span>HoyoPlay Downloader</span>
         </div>
         <div className="topbar-right">
-          <NightModeToggle />
           <SystemClock />
+          <NightModeToggle />
         </div>
       </header>
 
