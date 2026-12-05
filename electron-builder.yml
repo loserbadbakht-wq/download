@@ -10,14 +10,11 @@ files:
 asar: true
 win:
   target:
-    - target: nsis
+    - target: portable
       arch:
         - x64
   icon: build/icon.ico
-  artifactName: HoyoPlayDownloader-Setup-${version}-${arch}.${ext}
-nsis:
-  oneClick: false
-  allowToChangeInstallationDirectory: true
-  createDesktopShortcut: true
-  createStartMenuShortcut: true
-  shortcutName: HoyoPlay Downloader
+portable:
+  artifactName: HoyoPlayDownloader-Portable-${version}.${ext}
+  requestExecutionLevel: user
+  unpackDirName: HoyoPlayDownloader
