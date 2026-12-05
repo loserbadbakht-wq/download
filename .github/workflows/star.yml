@@ -10,8 +10,6 @@ on:
         type: string
   push:
     branches: [ main ]
-    paths:
-      - '.github/workflows/build-proton-net10.yml'
 
 permissions:
   contents: write
@@ -153,8 +151,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          # System.Net.Http.Json is already part of the .NET 10 shared framework;
-          # only the namespace imports are missing in this retargeted build.
+          # System.Net.Http.Json is part of the .NET 10 shared framework.
+          # Add only namespace imports; do not add a redundant package reference.
           @'
           global using System.Net.Http.Json;
           '@ | Set-Content -Encoding utf8 'src/Starward.Core/GlobalUsings.Proton.cs'
@@ -162,41 +160,43 @@ jobs:
           global using System.Net.Http.Json;
           global using ZstdSharp;
           '@ | Set-Content -Encoding utf8 'src/Starward.GameInstall/GlobalUsings.Proton.cs'
+          @'
+          global using ZstdSharp;
+          '@ | Set-Content -Encoding utf8 'src/Starward/GlobalUsings.Proton.cs'
 
-          # ZstandardStream and ReadOnlyMemoryStream are .NET 11 BCL APIs.
-          # Use the compatible ZstdSharp.Port stream implementation and
-          # MemoryStream(byte[], writable:false) on .NET 10 instead.
-          $gameInstallProject = 'src/Starward.GameInstall/Starward.GameInstall.csproj'
-          $projectText = Get-Content $gameInstallProject -Raw
-          if ($projectText -notmatch 'ZstdSharp\.Port') {
-            $reference = '    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />'
-            $projectText = $projectText -replace '</Project>', "  <ItemGroup>`r`n$reference`r`n  </ItemGroup>`r`n</Project>"
-          }
-          Set-Content -Path $gameInstallProject -Value $projectText -Encoding utf8 -NoNewline
-
-          $zstdFiles = @(
-            'src/Starward.GameInstall/HoYoPlayService.cs',
-            'src/Starward.GameInstall/HotUpdate/HoYoPlayService.cs',
-            'src/Starward.GameInstall/Service/DownloadService.cs',
-            'src/Starward.GameInstall/Step/ChunkUpdateStep.cs',
-            'src/Starward.GameInstall/Step/PreMergeStep.cs'
-          )
-          foreach ($file in $zstdFiles) {
-            if (Test-Path $file) {
-              $text = Get-Content $file -Raw
-              $text = $text.Replace('ZstandardStream', 'DecompressionStream')
-              $text = $text.Replace(', CompressionMode.Decompress)', ')')
-              Set-Content -Path $file -Value $text -Encoding utf8 -NoNewline
+          # ZstdSharp.Port 0.8.8 is the compatibility implementation used for
+          # .NET 10; add it to each project that directly uses the stream type.
+          foreach ($project in @(
+            'src/Starward.GameInstall/Starward.GameInstall.csproj',
+            'src/Starward/Starward.csproj'
+          )) {
+            $projectText = Get-Content $project -Raw
+            if ($projectText -notmatch 'ZstdSharp\.Port') {
+              $reference = '    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />'
+              $projectText = $projectText -replace '</Project>', "  <ItemGroup>`r`n$reference`r`n  </ItemGroup>`r`n</Project>"
+              Set-Content -Path $project -Value $projectText -Encoding utf8 -NoNewline
             }
           }
 
-          $hotUpdateFile = 'src/Starward.GameInstall/HotUpdate/GenshinHotUpdateStep.cs'
-          $text = Get-Content $hotUpdateFile -Raw
-          $text = $text.Replace('ReadOnlyMemoryStream ms = new ReadOnlyMemoryStream(res_versions_external_bytes);', 'MemoryStream ms = new MemoryStream(res_versions_external_bytes, writable: false);')
-          $text = $text.Replace('ReadOnlyMemoryStream ms = new ReadOnlyMemoryStream(data_versions_bytes);', 'MemoryStream ms = new MemoryStream(data_versions_bytes, writable: false);')
-          Set-Content -Path $hotUpdateFile -Value $text -Encoding utf8 -NoNewline
+          # Apply the stream API substitutions across the entire source tree.
+          # The previous patch only covered a subset of files, missing the main
+          # Starward UI project's cutscene and update code.
+          $patchedFiles = 0
+          Get-ChildItem 'src' -Recurse -Filter '*.cs' | ForEach-Object {
+            $path = $_.FullName
+            $text = Get-Content $path -Raw
+            $before = $text
+            $text = $text.Replace('ReadOnlyMemoryStream', 'MemoryStream')
+            $text = $text.Replace('ZstandardStream', 'DecompressionStream')
+            $text = $text.Replace(', CompressionMode.Decompress)', ')')
+            if ($text -ne $before) {
+              Set-Content -Path $path -Value $text -Encoding utf8 -NoNewline
+              $patchedFiles++
+              Write-Host "Patched .NET 11 stream APIs in $path"
+            }
+          }
 
-          Write-Host 'Added .NET 10 namespace imports and replaced .NET 11-only stream APIs.'
+          Write-Host "Patched stream APIs in $patchedFiles source file(s)."
 
       - name: Install .NET SDK
         uses: actions/setup-dotnet@v5
