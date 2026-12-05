@@ -1,9 +1,10 @@
 const axios = require('axios')
 
-const LAUNCHER_ID = 'jGHBHXoz7C'
-const API_BASE = 'https://hyp-api.mihoyo.com/hyp/hyp-connect/api'
+// Correct Global launcher ID
+const LAUNCHER_ID = 'VYTpXlbWo8'
+// Correct Global API base URL
+const API_BASE = 'https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api'
 
-// Global business IDs (os_* for Genshin/Star Rail, nap_global for ZZZ, bh3_global for HI3)
 const GAMES = [
   {
     id: 'genshin',
@@ -12,7 +13,6 @@ const GAMES = [
     name: 'Genshin Impact',
     short: 'Genshin',
     accent: '#6fd6ff',
-    cover: 'https://upload-os-bbs.mihoyo.com/upload/2020/09/28/73124353/3b4a3c3f2c0a9b0b3f1b3c2e4d5a6f7.jpg',
   },
   {
     id: 'starrail',
@@ -21,7 +21,6 @@ const GAMES = [
     name: 'Honkai: Star Rail',
     short: 'Star Rail',
     accent: '#b49bff',
-    cover: 'https://upload-os-bbs.mihoyo.com/upload/2023/04/25/73124353/8f7e6d5c4b3a291807162534a5b6c7.jpg',
   },
   {
     id: 'zzz',
@@ -30,7 +29,6 @@ const GAMES = [
     name: 'Zenless Zone Zero',
     short: 'ZZZ',
     accent: '#ffd166',
-    cover: 'https://upload-os-bbs.mihoyo.com/upload/2024/06/28/73124353/1a2b3c4d5e6f708192a3b4c5d6e7f8.jpg',
   },
   {
     id: 'honkai3',
@@ -39,7 +37,6 @@ const GAMES = [
     name: 'Honkai Impact 3rd',
     short: 'HI3',
     accent: '#ff8fb1',
-    cover: 'https://upload-os-bbs.mihoyo.com/upload/2021/11/04/73124353/9f8e7d6c5b4a39281706f5e4d3c2b1.jpg',
   },
 ]
 
@@ -52,21 +49,32 @@ async function getGameList () {
     const apiGames = res.data?.data?.game_info_list ?? []
 
     return GAMES.map((g) => {
+      // Find the matching game in the API response
       const remote = apiGames.find(
         (x) =>
           x.game?.biz === g.biz ||
           x.game?.id === g.gameId ||
           String(x.game?.id) === g.gameId
       )
+
+      // Correctly extract image URLs from the API response
+      // The API returns objects with a `url` property for background and logo
+      const backgroundUrl = remote?.game?.background?.url ?? null
+      const logoUrl = remote?.game?.logo?.url ?? null
+
       return {
         ...g,
-        background: remote?.game?.background?.url ?? null,
-        logo: remote?.game?.logo?.url ?? null,
+        // Use the API-provided URLs, or null if not available
+        cover: backgroundUrl || logoUrl,
+        background: backgroundUrl,
+        logo: logoUrl,
         displayName: remote?.game?.display?.name ?? g.name,
       }
     })
-  } catch {
-    return GAMES
+  } catch (error) {
+    console.error('Failed to fetch game list:', error.message)
+    // Return the base game data without images if the API call fails
+    return GAMES.map(g => ({ ...g, cover: null, background: null, logo: null }))
   }
 }
 
@@ -75,6 +83,7 @@ async function getGamePackages (gameId) {
   if (!game) throw new Error(`Unknown game: ${gameId}`)
 
   const res = await axios.get(`${API_BASE}/getGamePackages`, {
+    // The `game_ids` parameter should be the game's internal ID from the API
     params: { game_ids: game.gameId, launcher_id: LAUNCHER_ID },
     timeout: 20000,
   })
