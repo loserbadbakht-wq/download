@@ -21,6 +21,7 @@ const VOICE_TO_LANG = {
 class ChunkDownloader extends EventEmitter {
   constructor () {
     super()
+    this.abortController = null
     this.cancelled = false
     this.totalBytes = 0
     this.completedBytes = 0
@@ -31,8 +32,13 @@ class ChunkDownloader extends EventEmitter {
 
   cancel () {
     this.cancelled = true
+    if (this.abortController) {
+      this.abortController.abort()
+      this.abortController = null
+    }
   }
 
+  // ── Full install / update ────────────────────────────────────────
   async start ({ gamePkgs, audioPkgs, targetDir, selectedVoice }) {
     this.cancelled = false
     this.startedAt = Date.now()
@@ -63,17 +69,12 @@ class ChunkDownloader extends EventEmitter {
         {
           signal: this,
           onRetry: (err, attempt, delay) => {
-            this.emit('state', {
-              state: 'retrying',
-              chunk: filename,
-              attempt,
-              delay,
-              message: err.message
-            })
+            this.emit('state', { state: 'retrying', chunk: filename, attempt, delay, message: err.message })
           }
         }
       )
 
+      if (this.cancelled) break
       this.completedBytes += file.size
       this.activeBytes.delete(file.url)
       this.emitProgress(filename)
@@ -86,14 +87,93 @@ class ChunkDownloader extends EventEmitter {
 
     this.emit('state', { state: 'extracting' })
     await this.extractAll(gamePkgs, audioToGet, tmpDir, targetDir)
-
     await fs.remove(tmpDir)
     this.emit('state', { state: 'done' })
     this.emitProgress(null, true)
   }
 
+  // ── Voice-pack only ──────────────────────────────────────────────
+  async startAudioOnly ({ audioPkgs, targetDir, selectedVoice }) {
+    this.cancelled = false
+    this.startedAt = Date.now()
+    this.completedBytes = 0
+    this.activeBytes.clear()
+
+    await fs.ensureDir(targetDir)
+    const tmpDir = path.join(targetDir, '.hoyo-tmp')
+    await fs.ensureDir(tmpDir)
+
+    const wantLang = VOICE_TO_LANG[selectedVoice]
+    if (!wantLang) throw new Error(`Unknown voice: ${selectedVoice}`)
+
+    const audioToGet = (audioPkgs ?? []).filter((a) => a.language === wantLang)
+    if (!audioToGet.length) {
+      throw new Error(`No audio package found for ${selectedVoice} (${wantLang})`)
+    }
+
+    this.totalBytes = audioToGet.reduce((s, f) => s + f.size, 0)
+    this.emit('state', {
+      state: 'downloading',
+      totalFiles: audioToGet.length,
+      audioOnly: true,
+      voice: selectedVoice
+    })
+
+    for (const file of audioToGet) {
+      if (this.cancelled) break
+      const filename = filenameFor(file.url)
+      const dest = path.join(tmpDir, filename)
+
+      await retryForever(
+        () => this.downloadOne(file, dest),
+        {
+          signal: this,
+          onRetry: (err, attempt, delay) => {
+            this.emit('state', {
+              state: 'retrying',
+              chunk: filename,
+              attempt,
+              delay,
+              message: err.message,
+              audioOnly: true
+            })
+          }
+        }
+      )
+
+      if (this.cancelled) break
+      this.completedBytes += file.size
+      this.activeBytes.delete(file.url)
+      this.emitProgress(filename)
+    }
+
+    if (this.cancelled) {
+      this.emit('state', { state: 'cancelled', audioOnly: true })
+      throw new Error('cancelled')
+    }
+
+    this.emit('state', { state: 'extracting', audioOnly: true })
+    const seven = sevenBin.path7za
+    for (const audio of audioToGet) {
+      const audioPath = path.join(tmpDir, filenameFor(audio.url))
+      if (await fs.pathExists(audioPath)) {
+        await execFileAsync(
+          seven,
+          ['x', audioPath, `-o${targetDir}`, '-y'],
+          { maxBuffer: 16 * 1024 * 1024 }
+        )
+      }
+    }
+
+    await fs.remove(tmpDir)
+    this.emit('state', { state: 'done', audioOnly: true })
+    this.emitProgress(null, true)
+  }
+
+  // ── Shared ───────────────────────────────────────────────────────
   async downloadOne (file, dest) {
-    // Resume: skip if the volume already exists with the correct MD5
+    if (this.cancelled) throw new Error('cancelled')
+
     if (await fs.pathExists(dest)) {
       if (file.md5) {
         const actual = await md5File(dest)
@@ -105,12 +185,15 @@ class ChunkDownloader extends EventEmitter {
       await fs.remove(dest)
     }
 
+    this.abortController = new AbortController()
+
     const response = await axios({
       url: file.url,
       method: 'GET',
       responseType: 'stream',
       timeout: 300000,
-      maxRedirects: 5
+      maxRedirects: 5,
+      signal: this.abortController.signal
     })
 
     let received = 0
@@ -121,6 +204,7 @@ class ChunkDownloader extends EventEmitter {
     })
 
     await pipeline(response.data, fs.createWriteStream(dest))
+    this.abortController = null
 
     if (file.size && received !== file.size) {
       throw new Error(`size mismatch: expected ${file.size}, got ${received}`)
@@ -137,9 +221,6 @@ class ChunkDownloader extends EventEmitter {
 
   async extractAll (gamePkgs, audioPkgs, tmpDir, targetDir) {
     const seven = sevenBin.path7za
-
-    // Base game: extract from the first volume (.001). 7-Zip discovers
-    // the rest automatically when all volumes are in the same folder.
     if (gamePkgs.length) {
       const primaryPath = path.join(tmpDir, filenameFor(gamePkgs[0].url))
       await execFileAsync(
@@ -148,8 +229,6 @@ class ChunkDownloader extends EventEmitter {
         { maxBuffer: 16 * 1024 * 1024 }
       )
     }
-
-    // Audio packages are single archives (.zip or .7z)
     for (const audio of audioPkgs) {
       const audioPath = path.join(tmpDir, filenameFor(audio.url))
       if (await fs.pathExists(audioPath)) {
@@ -196,4 +275,4 @@ function md5File (file) {
   })
 }
 
-module.exports = { ChunkDownloader }
+module.exports = { ChunkDownloader, VOICE_TO_LANG }
