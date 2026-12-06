@@ -15,7 +15,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: dwproton-wait-completion-packet-${{ github.ref }}
@@ -33,10 +33,17 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           df -h
 
+      - name: Check out destination repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          path: repo
+          persist-credentials: true
+
       - name: Install build utilities
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git curl ca-certificates xz-utils
+          sudo apt-get install -y --no-install-recommends git git-lfs curl ca-certificates xz-utils
 
       - name: Clone DWProton and pinned submodules
         env:
@@ -116,19 +123,48 @@ jobs:
         run: |
           set -euo pipefail
           make -j2 redist 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
-          test -d redist
-          du -sh redist
-          find redist -maxdepth 2 -type f \
-            \( -name 'compatibilitytool.vdf' -o -name 'proton' -o -name 'version' \) -print
+          # DWProton's redist target creates an archive in the build directory,
+          # not a ./redist directory.
+          test -s DWProton-Starward-WaitPacket.tar.xz
+          test -s DWProton-Starward-WaitPacket.sha512sum
+          ls -lh DWProton-Starward-WaitPacket.tar.xz DWProton-Starward-WaitPacket.sha512sum
+          sha512sum -c DWProton-Starward-WaitPacket.sha512sum
 
-      - name: Upload custom DWProton build
-        uses: actions/upload-artifact@v4
-        with:
-          name: DWProton-Starward-WaitPacket-${{ inputs.dwproton_ref }}
-          path: dwproton/build/redist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
+      - name: Push DWProton build to this repository with Git LFS
+        working-directory: repo
+        env:
+          BUILD_REF: ${{ inputs.dwproton_ref }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git lfs install --local
+          mkdir -p builds
+          archive_name="DWProton-Starward-WaitPacket-${BUILD_REF}.tar.xz"
+          checksum_name="DWProton-Starward-WaitPacket-${BUILD_REF}.sha512sum"
+
+          cp "$GITHUB_WORKSPACE/dwproton/build/DWProton-Starward-WaitPacket.tar.xz" "builds/$archive_name"
+          cp "$GITHUB_WORKSPACE/dwproton/build/DWProton-Starward-WaitPacket.sha512sum" "builds/$checksum_name"
+
+          # Store the large compressed build in Git LFS; keep the checksum in Git.
+          git lfs track "builds/*.tar.xz"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add .gitattributes "builds/$archive_name" "builds/$checksum_name"
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Add DWProton WaitPacket build ${BUILD_REF} [skip ci]"
+          git push origin "HEAD:${TARGET_BRANCH}"
+
+          echo "Pushed builds/$archive_name using Git LFS."
+          git lfs ls-files
 
       - name: Upload build logs
         if: always()
