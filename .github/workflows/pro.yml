@@ -1,0 +1,142 @@
+name: Build DWProton with Wait Completion Packet
+
+on:
+  workflow_dispatch:
+    inputs:
+      dwproton_ref:
+        description: "DWProton release tag to build"
+        required: true
+        default: "dwproton-11.0-17"
+        type: string
+      wine_patch_url:
+        description: "Wine MR patch series (.patch)"
+        required: true
+        default: "https://gitlab.winehq.org/wine/wine/-/merge_requests/6911.patch"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dwproton-wait-completion-packet-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h
+
+      - name: Install build utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git curl ca-certificates xz-utils
+
+      - name: Clone DWProton and pinned submodules
+        env:
+          DWPROTON_REF: ${{ inputs.dwproton_ref }}
+        run: |
+          set -euo pipefail
+          git clone --recurse-submodules --branch "$DWPROTON_REF" \
+            https://github.com/dawn-winery/dwproton-mirror.git dwproton
+          cd dwproton
+          git submodule sync --recursive
+          git submodule update --init --recursive
+          echo "DWProton ref: $(git describe --tags --always)"
+          echo "DWProton commit: $(git rev-parse HEAD)"
+          echo "Wine submodule commit: $(git -C wine rev-parse HEAD)"
+          git submodule status --recursive
+
+      - name: Check for existing implementation
+        id: api_check
+        working-directory: dwproton
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -R -q --include='*.c' --include='*.h' \
+              'NtCreateWaitCompletionPacket' wine/dlls/ntdll; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "Wine already contains NtCreateWaitCompletionPacket."
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Wine does not contain the implementation."
+          fi
+
+      - name: Download and apply Wine MR !6911 patch series
+        if: steps.api_check.outputs.present != 'true'
+        working-directory: dwproton
+        env:
+          PATCH_URL: ${{ inputs.wine_patch_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 "$PATCH_URL" \
+            --output "$RUNNER_TEMP/wait-completion-packet.patch"
+          test -s "$RUNNER_TEMP/wait-completion-packet.patch"
+          head -n 12 "$RUNNER_TEMP/wait-completion-packet.patch"
+
+          # Try the GitLab mbox format first, then a plain unified diff.
+          if git -C wine am --3way "$RUNNER_TEMP/wait-completion-packet.patch"; then
+            echo "Patch series applied with git am."
+          else
+            git -C wine am --abort || true
+            git -C wine reset --hard
+            git -C wine clean -fd
+            git -C wine apply --3way --index "$RUNNER_TEMP/wait-completion-packet.patch"
+            echo "Patch applied with git apply."
+          fi
+
+          git -C wine diff --check
+          if ! grep -R -q --include='*.c' --include='*.h' \
+              'NtCreateWaitCompletionPacket' wine/dlls/ntdll; then
+            echo "::error::Patch applied but the expected ntdll implementation was not found."
+            exit 1
+          fi
+          echo "Wine commit/base: $(git -C wine rev-parse HEAD)"
+          git -C wine status --short
+
+      - name: Configure DWProton
+        working-directory: dwproton
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          cd build
+          ../configure.sh --build-name=DWProton-Starward-WaitPacket \
+            --container-engine=docker --without-tts \
+            2>&1 | tee "$GITHUB_WORKSPACE/configure.log"
+
+      - name: Build redistributable
+        working-directory: dwproton/build
+        run: |
+          set -euo pipefail
+          make -j2 redist 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          test -d redist
+          du -sh redist
+          find redist -maxdepth 2 -type f \
+            \( -name 'compatibilitytool.vdf' -o -name 'proton' -o -name 'version' \) -print
+
+      - name: Upload custom DWProton build
+        uses: actions/upload-artifact@v4
+        with:
+          name: DWProton-Starward-WaitPacket-${{ inputs.dwproton_ref }}
+          path: dwproton/build/redist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DWProton-build-logs
+          path: |
+            configure.log
+            build.log
+          if-no-files-found: ignore
+          retention-days: 14
