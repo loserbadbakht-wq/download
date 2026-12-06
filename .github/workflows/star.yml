@@ -270,11 +270,19 @@ jobs:
           Set-Location '${{ github.workspace }}/publisher'
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          # Store the large portable archive in Git LFS rather than as a normal
+          # Git blob (GitHub rejects regular files larger than 100 MB).
+          git lfs version
+          git lfs install --local
+          git lfs track 'builds/*.zip'
+          git add '.gitattributes'
           git add 'builds/Starward-Proton-net10-win-x64.zip'
 
           if (git diff --cached --quiet) {
-            Write-Host 'Build ZIP is unchanged; nothing to commit.'
+            Write-Host 'Build ZIP and LFS tracking are unchanged; nothing to commit.'
           } else {
-            git commit -m "Add Starward Proton .NET 10 startup-test build #${{ github.run_number }}"
+            git commit -m "Add Starward Proton .NET 10 startup-test build #${{ github.run_number }} [skip ci]"
+            # The Git LFS pre-push hook uploads the archive before the Git ref.
             git push origin "HEAD:${{ github.ref_name }}"
           }
